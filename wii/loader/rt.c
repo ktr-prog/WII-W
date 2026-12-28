@@ -76,7 +76,7 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 	lputs(line);
 	lputs("\n");
 	if (sim) {
-		volatile char *out = (volatile char *)0x80003D00;
+		volatile char *out = (volatile char *)0x80003D80;
 		for (k = 0; line[k] && k < 250; k++) out[k] = line[k];
 		out[k] = 0;
 		*(volatile u32 *)0x80003EF0 += 1;
@@ -88,15 +88,18 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 /* memory                                                                                        */
 /* --------------------------------------------------------------------------------------------- */
 #define MEM2_START 0x90100000u
-#define MEM2_END 0x93000000u
-#define MEM1_FREE_START 0x80C00000u
-#define MEM1_FREE_END 0x81700000u
+#define MEM2_END 0x93300000u
+#define MEM1_FREE_START 0x80C00000u      /* MEM1 behind the menu image: second region of the main heap */
+#define MEM1_FREE_END 0x81600000u
+#define MEM1_FRM_START 0x81600000u       /* MEM1 base heap (frame heap) */
+#define MEM1_FRM_END 0x81780000u
 
 /* expanded heap: first fit, blocks with 16-byte header, kept in a list in address order */
 struct blk { u32 size; u32 used; struct blk *next; u32 pad; };
 struct exph { u32 magic; u32 start, end; struct blk *first; u32 total; u32 pad[3]; };
 #define EXPH_MAGIC 0x45585048
 
+static u32 exph_free_total(struct exph *h, int largest);
 static struct exph *exph_create(u32 start, u32 size)
 {
 	struct exph *h = (struct exph *)((start + 31) & ~31u);
@@ -134,6 +137,10 @@ static void *exph_alloc(struct exph *h, u32 size, s32 align)
 		b->used = 1;
 		return (void *)((u32)b + 16);
 	}
+	{
+		static int nfail;
+		if (nfail++ < 8) { logf_("!! heap full: wanted", 0, 0, size, 2); logf_("   free/largest", 0, 0, exph_free_total(h, 0), 2); logf_("   heap size", 0, 0, h->total, 2); }
+	}
 	return 0;
 }
 static void exph_free(struct exph *h, void *p)
@@ -143,8 +150,8 @@ static void exph_free(struct exph *h, void *p)
 	for (b = h->first; b; prev = b, b = b->next) {
 		if ((u32)b + 16 == (u32)p) {
 			b->used = 0;
-			if (b->next && !b->next->used) { b->size += 16 + b->next->size; b->next = b->next->next; }
-			if (prev && !prev->used) { prev->size += 16 + b->size; prev->next = b->next; }
+			if (b->next && !b->next->used && (u32)b + 16 + b->size == (u32)b->next) { b->size += 16 + b->next->size; b->next = b->next->next; }
+			if (prev && !prev->used && (u32)prev + 16 + prev->size == (u32)b) { prev->size += 16 + b->size; prev->next = b->next; }
 			return;
 		}
 	}
@@ -156,6 +163,16 @@ static u32 exph_free_total(struct exph *h, int largest)
 	if (!h || h->magic != EXPH_MAGIC) return 0;
 	for (b = h->first; b; b = b->next) if (!b->used) { if (largest) { if (b->size > t) t = b->size; } else t += b->size; }
 	return t;
+}
+
+/* add a second, separate memory region to an expanded heap (blocks never merge across regions) */
+static void exph_add_region(struct exph *h, u32 start, u32 size)
+{
+	struct blk *b = h->first, *nb = (struct blk *)((start + 31) & ~31u);
+	nb->size = ((start + size) & ~31u) - (u32)nb - 16; nb->used = 0; nb->next = 0;
+	while (b->next) b = b->next;
+	b->next = nb;
+	h->total += nb->size + 16;
 }
 
 /* frame heap: bump allocator from both ends */
@@ -416,7 +433,7 @@ static u64 heap_alloc_any(u32 h, u32 size, s32 align)
 	}
 	return R(exph_alloc(heap_mem2, size, align));
 }
-H(MEMCreateExpHeapEx) { UNUSED; return R(exph_create(a[0], a[1])); }
+H(MEMCreateExpHeapEx) { UNUSED; logf_("MEMCreateExpHeapEx size", 0, 0, a[1], 2); return R(exph_create(a[0], a[1])); }
 H(MEMDestroyExpHeap) { UNUSED; ((struct exph *)a[0])->magic = 0; return R(a[0]); }
 H(MEMAllocFromExpHeapEx) { UNUSED; return heap_alloc_any(a[0], a[1], (s32)a[2]); }
 H(MEMFreeToExpHeap) { UNUSED; exph_free((struct exph *)a[0], (void *)a[1]); return 0; }
@@ -685,6 +702,7 @@ H(OSGetBootPMFlags) { UNUSED; return R(0); }
 H(_Exit) { UNUSED; LOG("menu called _Exit"); for (;;) idle_poll(); return 0; }
 H(exit) { UNUSED; LOG("menu called exit"); for (;;) idle_poll(); return 0; }
 
+
 struct hentry { const char *name; hle_fn fn; };
 #define E(n) { #n, h_##n }
 static const struct hentry table[] = {
@@ -712,12 +730,19 @@ static const struct hentry table[] = {
 	E(_Exit), E(exit), { "__PPCExit", h_exit },
 };
 
+#include "sd.c"
+#include "fs.c"
+#include "gx2.c"
+
 u64 hle_dispatch(u32 id, u32 *a, double *f, u32 *stk)
 {
 	hle_fn fn = 0;
 	const char *name;
 	ncalls++;
-	if (id < H->nf) { fn = handler[id]; name = imp_name(id); }
+	if (id < H->nf) {
+		if (dl.on && !dl_replaying && gx2_is_recordable(id)) return gx2_record(id, a, f);
+		fn = handler[id]; name = imp_name(id);
+	}
 	else if (id >= 0x4000 && id < 0x4000 + (u32)ndyn) {
 		int k;
 		name = dynname[id - 0x4000];
@@ -764,7 +789,8 @@ int rt_main(void)
 	/* heaps */
 	heap_mem2 = exph_create(MEM2_START, MEM2_END - MEM2_START);
 	heap_mem1 = 0;
-	base_heap[0] = frmh_make(MEM1_FREE_START, MEM1_FREE_END - MEM1_FREE_START);   /* MEM1: frame heap */
+	exph_add_region(heap_mem2, MEM1_FREE_START, MEM1_FREE_END - MEM1_FREE_START);
+	base_heap[0] = frmh_make(MEM1_FRM_START, MEM1_FRM_END - MEM1_FRM_START);      /* MEM1: frame heap */
 	base_heap[1] = (u32)heap_mem2;                                                  /* MEM2: expanded heap */
 	base_heap[8] = frmh_make((u32)exph_alloc(heap_mem2, 0x00200000, 64), 0x00200000);  /* foreground bucket */
 	sysinfo[0] = 243000000; sysinfo[1] = 0; sysinfo[2] = 729000000;    /* bus clock, core clock */
@@ -773,6 +799,8 @@ int rt_main(void)
 	for (i = 0; i < H->nf; i++) {
 		handler[i] = 0;
 		for (k = 0; k < sizeof table / sizeof table[0]; k++) if (!scmp(table[k].name, imp_name(i))) { handler[i] = table[k].fn; break; }
+		for (k = 0; !handler[i] && k < sizeof fs_table / sizeof fs_table[0]; k++) if (!scmp(fs_table[k].name, imp_name(i))) { handler[i] = fs_table[k].fn; break; }
+		for (k = 0; !handler[i] && k < sizeof gx2_table / sizeof gx2_table[0]; k++) if (!scmp(gx2_table[k].name, imp_name(i))) { handler[i] = gx2_table[k].fn; break; }
 	}
 	for (i = 0; i < H->nd; i++) {
 		u32 *slot = (u32 *)dimp_addr(i);
@@ -793,8 +821,8 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00600000 }, { "GroupGfx", 0x00800000 }, { "GroupRes", 0x00A00000 },
-			{ "GroupSnd", 0x00200000 }, { "GroupScene", 0x00800000 }, { "GroupMii", 0x00300000 },
+			{ "GroupSys", 0x00500000 }, { "GroupGfx", 0x00600000 }, { "GroupRes", 0x01700000 },
+			{ "GroupSnd", 0x00100000 }, { "GroupScene", 0x00800000 }, { "GroupMii", 0x00200000 },
 		};
 		u32 *tab = 0, ad;
 		for (ad = H->base; ad < H->base + H->size - 48 && !tab; ad += 4) {
@@ -803,7 +831,7 @@ int rt_main(void)
 		}
 		if (tab) {
 			for (k = 0; k < 6; k++) if (!scmp((const char *)tab[k * 2], fit[k].name)) tab[k * 2 + 1] = fit[k].size;
-			LOG("sead heap table resized (883 MB -> 37 MB)");
+			LOG("sead heap table resized (883 MB -> 45 MB)");
 		} else LOG("!! sead heap table not found");
 	}
 

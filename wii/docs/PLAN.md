@@ -54,6 +54,16 @@ code is not recompiled. What changes is everything around it.
   GroupRes 96 MB, GroupSnd 8 MB, GroupScene 456 MB, GroupMii 128 MB. The runtime shrinks them to
   37 MB in total (6/8/10/2/8/3 MB); actual use still has to be measured.
 
+- Stage 2 (PC harness): GX2 setup answers, display-list recording, SD card driver (IOS sdio,
+  libogc-style) with a FAT16/FAT32 reader and the Cafe FS calls mapped to `sd:/wiiu/menu/...`.
+  The menu opens `Common/Package/Men.pack` and decompresses its layouts into the
+  `DecompStatic` heap (inside GroupRes).
+- Memory is the wall: the first 143 layout files already need 18.6 MB decompressed and the
+  heap (23 MB) runs out before loading finishes. Next step: an asset shrinker that rewrites the
+  packs offline (textures halved and stored in a Wii-ready format inside the same file
+  structure), so the menu code loads them unchanged but they take a fraction of the memory.
+- Main heap = MEM2 0x90100000-0x93300000 plus MEM1 0x80C00000-0x81600000 as a second region.
+
 ## Notes
 
 - `wii/tools/trace_imports.py` runs the converted image in a CPU emulator on the PC to list the

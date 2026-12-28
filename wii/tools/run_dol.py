@@ -32,14 +32,69 @@ uc.reg_write(UC_PPC_REG_MSR, uc.reg_read(UC_PPC_REG_MSR) | 0x2000)
 lines = []
 def on_log(u, access, addr, size, value, ud):
     if addr == 0x80003EF0:
-        b = bytes(u.mem_read(0x80003D00, 256))
+        b = bytes(u.mem_read(0x80003D80, 256))
         line = b[:b.index(b"\0")].decode("latin1")
         lines.append(line)
         print(f"[{len(lines):4d}] {line}", flush=True)
         if len(lines) >= max_lines:
             u.emu_stop()
 uc.hook_add(UC_HOOK_MEM_WRITE, on_log, begin=0x80003EF0, end=0x80003EF3)
+
+# file requests from the runtime's sim backend (wii/loader/fs.c): served from the dump
+DUMP = os.environ.get("WIIU_DUMP", "/home/claude/dump/mlc01")
+def host_path(p):
+    for pre, rep in (("wiiu/menu/content", DUMP + "/sys/title/00050010/10040200/content"),
+                     ("wiiu/menu/code", DUMP + "/sys/title/00050010/10040200/code"),
+                     ("wiiu/menu/meta", DUMP + "/sys/title/00050010/10040200/meta"),
+                     ("wiiu/mlc01", DUMP)):
+        if p.lower().startswith(pre):
+            rest = p[len(pre):].strip("/")
+            cur = rep
+            for part in [x for x in rest.split("/") if x]:   # case-insensitive like FAT
+                names = os.listdir(cur) if os.path.isdir(cur) else []
+                m = [n for n in names if n.lower() == part.lower()]
+                if not m:
+                    return None
+                cur = os.path.join(cur, m[0])
+            return cur
+    return None
+def on_file(u, access, addr, size, value, ud):
+    b = bytes(u.mem_read(0x80003C00, 0x110))
+    op, off, ln, dst = struct.unpack(">IIII", b[:16])
+    path = b[16:16 + 240].split(b"\0")[0].decode("latin1")
+    hp = host_path(path)
+    res, sz, isdir = -6, 0, 0
+    if hp and os.path.exists(hp):
+        isdir = int(os.path.isdir(hp)); sz = 0 if isdir else os.path.getsize(hp); res = 0
+        if op == 1 and not isdir:
+            with open(hp, "rb") as fh:
+                fh.seek(off); data = fh.read(ln)
+            u.mem_write(dst, data); res = len(data)
+        elif op == 2:
+            names = sorted(os.listdir(hp)) if isdir else []
+            if off < len(names):
+                n = names[off]; full = os.path.join(hp, n)
+                isdir = int(os.path.isdir(full)); sz = 0 if isdir else os.path.getsize(full)
+                u.mem_write(dst, n.encode() + b"\0"); res = 0
+            else:
+                res = -2
+    u.mem_write(0x80003C00 + 16 + 240, struct.pack(">iII", res, sz, isdir))
+uc.hook_add(UC_HOOK_MEM_WRITE, on_file, begin=0x80003EF8, end=0x80003EFB)
 ps = PairedSingles(uc)
+from unicorn import UC_HOOK_CODE
+for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
+    def _bp(u, a, s, d):
+        regs = [u.reg_read(UC_PPC_REG_0 + i) for i in range(3, 9)]
+        print(f"BP {a:#x}: " + " ".join(f"r{i+3}={v:#x}" for i, v in enumerate(regs)), flush=True)
+        r4 = regs[1]
+        if 0x80000000 <= r4 < 0x94000000:
+            words = struct.unpack(">16I", u.mem_read(r4, 64))
+            print("   [r4]: " + " ".join(f"{w:08x}" for w in words))
+            for w in words:
+                if 0x80000000 <= w < 0x81800000:
+                    sb = bytes(u.mem_read(w, 24))
+                    if sb[:1].isalpha(): print("   str:", sb.split(b"\0")[0])
+    uc.hook_add(UC_HOOK_CODE, _bp, begin=bp, end=bp + 4)
 pc = syms["rt_main"]
 uc.reg_write(UC_PPC_REG_LR, 0x80003F80)
 executed = 0
