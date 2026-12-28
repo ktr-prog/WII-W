@@ -74,15 +74,39 @@ import collections, os
 last = collections.deque(maxlen=12)
 if os.environ.get("TRACE_LAST"):
     uc.hook_add(UC_HOOK_CODE, lambda u, a, z, d: last.append(a), begin=0x80000000, end=0x81800000)
-try:
-    uc.emu_start(entry, 0xFFFFFFFF, count=200_000_000)
-except UcError as e:
-    pc = uc.reg_read(UC_PPC_REG_PC)
-    ins = struct.unpack(">I", uc.mem_read(pc, 4))[0] if 0x80000000 <= pc < 0x81800000 else 0
-    print(f"!! {e} at pc={pc:#x} ins={ins:08x} lr={uc.reg_read(UC_PPC_REG_LR):#x}")
-    from capstone import Cs, CS_ARCH_PPC, CS_MODE_32, CS_MODE_BIG_ENDIAN
-    md = Cs(CS_ARCH_PPC, CS_MODE_32 | CS_MODE_BIG_ENDIAN)
-    for a in last:
-        b = bytes(uc.mem_read(a, 4)); dis = list(md.disasm(b, a))
-        print(f"   {a:#x} {b.hex()} {dis[0].mnemonic + ' ' + dis[0].op_str if dis else '??'}")
+sys.path.insert(0, __import__("os").path.dirname(__file__))
+from ps_emu import PairedSingles
+ps = PairedSingles(uc)
+pc = entry
+stopped = [False]
+_orig_stop = uc.emu_stop
+def _stop():
+    stopped[0] = True
+    _orig_stop()
+uc.emu_stop = _stop
+while not stopped[0]:
+    try:
+        uc.emu_start(pc, 0xFFFFFFFF, count=200_000_000)
+        break
+    except UcError as e:
+        pc = uc.reg_read(UC_PPC_REG_PC)
+        handled = False
+        for cand in (pc - 4, pc):
+            if 0x80000000 <= cand < 0x81800000:
+                ins = struct.unpack(">I", uc.mem_read(cand, 4))[0]
+                if ps.step(cand, ins):
+                    pc = uc.reg_read(UC_PPC_REG_PC)
+                    handled = True
+                    break
+        if handled:
+            continue
+        ins = struct.unpack(">I", uc.mem_read(pc, 4))[0] if 0x80000000 <= pc < 0x81800000 else 0
+        print(f"!! {e} at pc={pc:#x} ins={ins:08x} lr={uc.reg_read(UC_PPC_REG_LR):#x}")
+        from capstone import Cs, CS_ARCH_PPC, CS_MODE_32, CS_MODE_BIG_ENDIAN
+        md = Cs(CS_ARCH_PPC, CS_MODE_32 | CS_MODE_BIG_ENDIAN)
+        for a in last:
+            bb = bytes(uc.mem_read(a, 4)); dis = list(md.disasm(bb, a))
+            print(f"   {a:#x} {bb.hex()} {dis[0].mnemonic + ' ' + dis[0].op_str if dis else '??'}")
+        break
+print(f"paired-single instructions emulated: {ps.count}")
 print(f"{len(calls)} calls")

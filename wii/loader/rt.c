@@ -1,0 +1,854 @@
+/*
+ * Wii U Menu on the Wii: runtime.
+ *
+ * The converted menu image (wii/tools/rpx2wii.py) is linked at 0x80400000. Every imported Cafe OS
+ * function lands in hle_dispatch() with its id; handlers below replace the system libraries.
+ * Unknown functions return 0 and are logged once.
+ */
+#include "platform.c"
+typedef unsigned long long u64;
+typedef long long s64;
+
+/* --------------------------------------------------------------------------------------------- */
+/* image metadata                                                                                */
+/* --------------------------------------------------------------------------------------------- */
+extern const u8 menu_meta[], menu_meta_end[];
+struct imghdr {
+	u32 magic, base, size, entry, bss, bss_size, sda, sda2, stack;
+	u32 nf, nd, foff, doff, soff, slen, stubs;
+};
+static const struct imghdr *H;
+static const char *imp_lib(u32 i) { return (const char *)menu_meta + H->soff + ((const u32 *)(menu_meta + H->foff))[i * 3]; }
+static const char *imp_name(u32 i) { return (const char *)menu_meta + H->soff + ((const u32 *)(menu_meta + H->foff))[i * 3 + 1]; }
+static u32 dimp_addr(u32 i) { return ((const u32 *)(menu_meta + H->doff))[i * 3 + 2]; }
+static const char *dimp_name(u32 i) { return (const char *)menu_meta + H->soff + ((const u32 *)(menu_meta + H->doff))[i * 3 + 1]; }
+
+u32 menu_r2, menu_r13;
+double hle_fret;
+extern void hle_entry(void);
+extern u32 call_menu(u32 fn, u32 a, u32 b, u32 c, u32 d, u32 e, u32 f);
+extern void ctx_switch(void *save, void *load);
+extern void thread_trampoline(void);
+
+/* simulation flag: the PC-side tracer sets this word before starting (no real hardware) */
+#define SIM_MAGIC (*(volatile u32 *)0x80003F00)
+static int sim;
+static void backtrace(u32 *fp);
+static void idle_poll(void);
+
+/* --------------------------------------------------------------------------------------------- */
+/* small libc                                                                                    */
+/* --------------------------------------------------------------------------------------------- */
+static int scmp(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (u8)*a - (u8)*b; }
+static void *mcpy(void *d, const void *s, u32 n) { u8 *a = d; const u8 *b = s; if (a < b || a >= b + n) { while (n--) *a++ = *b++; } else { a += n; b += n; while (n--) *--a = *--b; } return d; }
+static void mset(void *d, int c, u32 n) { u8 *a = d; while (n--) *a++ = (u8)c; }
+static void flush_range(u32 a, u32 n) { u32 e = a + n; a &= ~31u; for (; a < e; a += 32) __asm__ volatile("dcbf 0,%0" ::"r"(a)); __asm__ volatile("sync"); }
+static void inval_range(u32 a, u32 n) { u32 e = a + n; a &= ~31u; for (; a < e; a += 32) __asm__ volatile("dcbi 0,%0" ::"r"(a)); __asm__ volatile("sync"); }
+static void icache_range(u32 a, u32 n) { u32 e = a + n; a &= ~31u; for (; a < e; a += 32) __asm__ volatile("dcbst 0,%0; sync; icbi 0,%0" ::"r"(a)); __asm__ volatile("sync; isync"); }
+
+/* --------------------------------------------------------------------------------------------- */
+/* console (log on screen + kept for the tracer)                                                 */
+/* --------------------------------------------------------------------------------------------- */
+static void con_draw(void)
+{
+	int i, n = 0, y;
+	if (sim) return;
+	fill_rect(0, 0, FB_W, fb_h, C_BG);
+	draw_text(20, 8, "Wii U Menu port - runtime log", C_TITLE, C_BG, 0);
+	y = 30;
+	for (i = LOG_LINES - 1; i >= 0 && n < (int)((fb_h - 40) / 18); i--, n++) ;
+	for (i = n - 1; i >= 0; i--) {
+		const char *l = logl[(log_head - i + LOG_LINES) % LOG_LINES];
+		draw_text(20, y, l, C_FG, C_BG, 0);
+		y += 18;
+	}
+	fb_flush();
+}
+static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
+{
+	char line[256], *p = line, *e = line + 250;
+	const char *parts[3] = { a, b, c };
+	int k;
+	for (k = 0; k < 3; k++) { const char *q = parts[k]; while (q && *q && p < e) *p++ = *q++; }
+	*p = 0;
+	if (hex == 1 && p < e - 12) { *p++ = ' '; *p++ = '0'; *p++ = 'x'; p = fmt_hex(p, v, 8); }
+	else if (hex == 2 && p < e - 12) { *p++ = ' '; p = fmt_dec(p, (s32)v); }
+	lputs(line);
+	lputs("\n");
+	if (sim) {
+		volatile char *out = (volatile char *)0x80003D00;
+		for (k = 0; line[k] && k < 250; k++) out[k] = line[k];
+		out[k] = 0;
+		*(volatile u32 *)0x80003EF0 += 1;
+	} else con_draw();
+}
+#define LOG(s) logf_(s, 0, 0, 0, 0)
+
+/* --------------------------------------------------------------------------------------------- */
+/* memory                                                                                        */
+/* --------------------------------------------------------------------------------------------- */
+#define MEM2_START 0x90100000u
+#define MEM2_END 0x93000000u
+#define MEM1_FREE_START 0x80C00000u
+#define MEM1_FREE_END 0x81700000u
+
+/* expanded heap: first fit, blocks with 16-byte header, kept in a list in address order */
+struct blk { u32 size; u32 used; struct blk *next; u32 pad; };
+struct exph { u32 magic; u32 start, end; struct blk *first; u32 total; u32 pad[3]; };
+#define EXPH_MAGIC 0x45585048
+
+static struct exph *exph_create(u32 start, u32 size)
+{
+	struct exph *h = (struct exph *)((start + 31) & ~31u);
+	u32 s = (u32)h + 64, e = (start + size) & ~31u;
+	h->magic = EXPH_MAGIC; h->start = s; h->end = e;
+	h->first = (struct blk *)s;
+	h->first->size = e - s - 16; h->first->used = 0; h->first->next = 0;
+	h->total = e - s;
+	return h;
+}
+static void *exph_alloc(struct exph *h, u32 size, s32 align)
+{
+	struct blk *b;
+	u32 al = (u32)(align < 0 ? -align : align);
+	if (!h || h->magic != EXPH_MAGIC) return 0;
+	if (al < 16) al = 16;
+	size = (size + 15) & ~15u;
+	for (b = h->first; b; b = b->next) {
+		u32 data, pre;
+		if (b->used) continue;
+		data = ((u32)b + 16 + al - 1) & ~(al - 1);
+		pre = data - ((u32)b + 16);
+		if (pre && pre < 32) { data += al; pre += al; while (pre < 32) { data += al; pre += al; } }
+		if (b->size < pre + size) continue;
+		if (pre) {                                    /* split off the alignment gap as a free block */
+			struct blk *nb = (struct blk *)(data - 16);
+			nb->size = b->size - pre; nb->next = b->next; nb->used = 0;
+			b->size = pre - 16; b->next = nb; b = nb;
+		}
+		if (b->size >= size + 48) {
+			struct blk *rest = (struct blk *)((u32)b + 16 + size);
+			rest->size = b->size - size - 16; rest->used = 0; rest->next = b->next;
+			b->size = size; b->next = rest;
+		}
+		b->used = 1;
+		return (void *)((u32)b + 16);
+	}
+	return 0;
+}
+static void exph_free(struct exph *h, void *p)
+{
+	struct blk *b, *prev = 0;
+	if (!p || !h || h->magic != EXPH_MAGIC) return;
+	for (b = h->first; b; prev = b, b = b->next) {
+		if ((u32)b + 16 == (u32)p) {
+			b->used = 0;
+			if (b->next && !b->next->used) { b->size += 16 + b->next->size; b->next = b->next->next; }
+			if (prev && !prev->used) { prev->size += 16 + b->size; prev->next = b->next; }
+			return;
+		}
+	}
+}
+static u32 exph_free_total(struct exph *h, int largest)
+{
+	struct blk *b;
+	u32 t = 0;
+	if (!h || h->magic != EXPH_MAGIC) return 0;
+	for (b = h->first; b; b = b->next) if (!b->used) { if (largest) { if (b->size > t) t = b->size; } else t += b->size; }
+	return t;
+}
+
+/* frame heap: bump allocator from both ends */
+struct frmh { u32 magic; u32 start, end, head, tail; u32 pad[3]; };
+#define FRMH_MAGIC 0x46524D48
+
+static struct exph *heap_mem2, *heap_mem1;
+static u32 base_heap[9];
+static u32 frmh_make(u32 start, u32 size);
+
+/* --------------------------------------------------------------------------------------------- */
+/* threads (cooperative, one Wii core for the three Wii U cores)                                */
+/* --------------------------------------------------------------------------------------------- */
+struct ctx { u32 lr, r1, r2, cr, gpr[19], pad; double fpr[18]; };
+enum { T_FREE, T_READY, T_SUSPENDED, T_WAITING, T_SLEEP, T_DONE };
+struct thr {
+	u32 os;                    /* menu-visible OSThread */
+	struct ctx c;
+	int state;
+	s32 prio;
+	u32 suspend;
+	u64 wake;                  /* for T_SLEEP / timed waits */
+	u32 waitobj;               /* what it waits for */
+	s32 ret;
+	u32 specific[16];
+	s32 err;
+	u32 entry, argc, argv, stack;
+};
+#define MAXTHR 48
+static struct thr thr[MAXTHR];
+static struct thr *cur;
+static struct ctx idle_ctx;
+
+static inline u64 tb64(void) { u32 hi, lo, hi2; do { __asm__ volatile("mftbu %0; mftb %1; mftbu %2" : "=r"(hi), "=r"(lo), "=r"(hi2)); } while (hi != hi2); return ((u64)hi << 32) | lo; }
+#define TICKS_PER_SEC 60750000u
+
+static struct thr *thr_of(u32 os)
+{
+	int i;
+	for (i = 0; i < MAXTHR; i++) if (thr[i].state != T_FREE && thr[i].os == os) return &thr[i];
+	return 0;
+}
+
+static void run_alarms(void);
+
+/* pick the next runnable thread (lowest priority value first, round robin among equals) */
+static void schedule(void)
+{
+	for (;;) {
+		struct thr *best = 0;
+		int i, start = cur ? (int)(cur - thr) + 1 : 0;
+		u64 now = tb64();
+		run_alarms();
+		for (i = 0; i < MAXTHR; i++) {
+			struct thr *t = &thr[(start + i) % MAXTHR];
+			if (t->state == T_SLEEP && now >= t->wake) t->state = T_READY;
+			if (t->state == T_WAITING && t->wake && now >= t->wake) { t->state = T_READY; t->ret = -1; }
+			if (t->state == T_READY && !t->suspend && (!best || t->prio < best->prio)) best = t;
+		}
+		if (best) {
+			struct thr *old = cur;
+			if (best == old) return;
+			cur = best;
+			ctx_switch(old ? &old->c : &idle_ctx, &best->c);
+			return;
+		}
+		if (cur && cur->state == T_READY && !cur->suspend) return;
+		idle_poll();
+	}
+}
+static void yield_(void) { schedule(); }
+static void block_on(u32 obj, u64 timeout_ticks)
+{
+	cur->state = T_WAITING;
+	cur->waitobj = obj;
+	cur->wake = timeout_ticks ? tb64() + timeout_ticks : 0;
+	schedule();
+}
+static int wake_all(u32 obj)
+{
+	int i, n = 0;
+	for (i = 0; i < MAXTHR; i++) if (thr[i].state == T_WAITING && thr[i].waitobj == obj) { thr[i].state = T_READY; thr[i].ret = 0; n++; }
+	return n;
+}
+static int wake_one(u32 obj)
+{
+	int i;
+	struct thr *b = 0;
+	for (i = 0; i < MAXTHR; i++) if (thr[i].state == T_WAITING && thr[i].waitobj == obj && (!b || thr[i].prio < b->prio)) b = &thr[i];
+	if (b) { b->state = T_READY; b->ret = 0; return 1; }
+	return 0;
+}
+
+static struct thr *thr_new(u32 os)
+{
+	int i;
+	for (i = 0; i < MAXTHR; i++) if (thr[i].state == T_FREE || (thr[i].state == T_DONE && thr[i].os == os)) {
+		mset(&thr[i], 0, sizeof thr[i]);
+		thr[i].os = os;
+		return &thr[i];
+	}
+	LOG("!! too many threads");
+	return 0;
+}
+
+void thread_exit_c(s32 ret)
+{
+	cur->ret = ret;
+	cur->state = T_DONE;
+	wake_all(cur->os);
+	schedule();
+	for (;;) ;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* alarms                                                                                        */
+/* --------------------------------------------------------------------------------------------- */
+struct alarm { u32 os; u64 when, period; u32 cb; int on; };
+#define MAXALARM 32
+static struct alarm alarms[MAXALARM];
+static int in_alarm;
+static void run_alarms(void)
+{
+	int i;
+	u64 now = tb64();
+	if (in_alarm) return;
+	in_alarm = 1;
+	for (i = 0; i < MAXALARM; i++) {
+		struct alarm *a = &alarms[i];
+		if (!a->on || now < a->when) continue;
+		if (a->period) a->when += a->period; else a->on = 0;
+		if (a->cb) call_menu(a->cb, a->os, 0, 0, 0, 0, 0);    /* (alarm, context) */
+	}
+	in_alarm = 0;
+}
+static struct alarm *alarm_of(u32 os, int create)
+{
+	int i;
+	for (i = 0; i < MAXALARM; i++) if (alarms[i].os == os) return &alarms[i];
+	if (!create) return 0;
+	for (i = 0; i < MAXALARM; i++) if (!alarms[i].os) { alarms[i].os = os; return &alarms[i]; }
+	return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* HLE dispatch                                                                                  */
+/* --------------------------------------------------------------------------------------------- */
+typedef u64 (*hle_fn)(u32 *a, double *f, u32 *stk);
+static hle_fn *handler;            /* per import id */
+static u8 *logged;
+static u32 ncalls, nunknown;
+
+#define R(v) ((u64)(u32)(v) << 32)    /* result in r3 */
+#define H(name) static u64 h_##name(u32 *a, double *f, u32 *stk)
+#define UNUSED (void)a; (void)f; (void)stk
+
+/* ---- printf family (Green Hills style, used by OSReport & co.) ---- */
+static int vfmt_args(char *o, int max, const char *fmt, u32 *gpr, int gi, double *fpr, int fi, u32 *stk)
+{
+	int n = 0, si = 0;
+#define PUT(c) do { if (n < max - 1) o[n] = (c); n++; } while (0)
+#define NEXTI() (gi < 8 ? gpr[gi++] : stk[si++])
+	while (*fmt) {
+		char c = *fmt++, t[24];
+		int width = 0, zero = 0, left = 0, lng = 0, prec = -1, k, len;
+		if (c != '%') { PUT(c); continue; }
+		while (*fmt == '-' || *fmt == '0' || *fmt == '+' || *fmt == ' ' || *fmt == '#') { if (*fmt == '-') left = 1; if (*fmt == '0') zero = 1; fmt++; }
+		if (*fmt == '*') { width = (s32)NEXTI(); fmt++; } else while (*fmt >= '0' && *fmt <= '9') width = width * 10 + (*fmt++ - '0');
+		if (*fmt == '.') { fmt++; prec = 0; if (*fmt == '*') { prec = (s32)NEXTI(); fmt++; } else while (*fmt >= '0' && *fmt <= '9') prec = prec * 10 + (*fmt++ - '0'); }
+		while (*fmt == 'l' || *fmt == 'h' || *fmt == 'z' || *fmt == 'j' || *fmt == 't') { if (*fmt == 'l') lng++; fmt++; }
+		c = *fmt++;
+		len = 0;
+		if (c == 'd' || c == 'i' || c == 'u' || c == 'x' || c == 'X' || c == 'p' || c == 'o') {
+			u64 v;
+			if (lng >= 2) { if (gi & 1) gi++; v = ((u64)NEXTI() << 32); v |= NEXTI(); }
+			else v = NEXTI();
+			if ((c == 'd' || c == 'i') && lng < 2) v = (u64)(s64)(s32)(u32)v;
+			if (c == 'd' || c == 'i') {
+				int neg = (s64)v < 0;
+				u64 x = neg ? (u64)(-(s64)v) : v;
+				do { t[len++] = (char)('0' + x % 10); x /= 10; } while (x && len < 22);
+				if (neg) t[len++] = '-';
+			} else {
+				u32 base = (c == 'o') ? 8 : (c == 'u') ? 10 : 16;
+				do { u32 dgt = (u32)(v % base); t[len++] = (char)(dgt < 10 ? '0' + dgt : (c == 'X' ? 'A' : 'a') + dgt - 10); v /= base; } while (v && len < 22);
+			}
+			while (len < prec) t[len++] = '0';
+			if (!left) for (k = len; k < width; k++) PUT(zero ? '0' : ' ');
+			while (len) PUT(t[--len]);
+			if (left) for (k = 0; k < width - (int)0; k++) { (void)0; break; }
+		} else if (c == 's') {
+			const char *s = (const char *)NEXTI();
+			int l = 0;
+			if (!s) s = "(null)";
+			while (s[l] && (prec < 0 || l < prec)) l++;
+			if (!left) for (k = l; k < width; k++) PUT(' ');
+			for (k = 0; k < l; k++) PUT(s[k]);
+			if (left) for (k = l; k < width; k++) PUT(' ');
+		} else if (c == 'c') {
+			PUT((char)NEXTI());
+		} else if (c == 'f' || c == 'g' || c == 'e') {
+			double d = fi < 8 ? fpr[fi++] : 0;
+			s32 ip;
+			u32 frac;
+			if (d < 0) { PUT('-'); d = -d; }
+			ip = (s32)d;
+			frac = (u32)((d - ip) * 1000000.0);
+			fmt_dec(t, ip); for (k = 0; t[k]; k++) PUT(t[k]);
+			PUT('.');
+			if (prec < 0) prec = 6;
+			for (k = 0; k < 6 && k < prec; k++) { u32 dd = 100000; int j; for (j = 0; j < k; j++) dd /= 10; PUT((char)('0' + (frac / dd) % 10)); }
+		} else if (c == '%') PUT('%');
+	}
+	if (n < max) o[n] = 0; else if (max) o[max - 1] = 0;
+	return n;
+#undef PUT
+#undef NEXTI
+}
+
+H(OSReport) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[0], a, 1, f, 0, stk); { int l = slen(b); if (l && b[l - 1] == '\n') b[l - 1] = 0; } logf_("OSReport: ", b, 0, 0, 0); return 0; }
+H(COSWarn) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[1], a, 2, f, 0, stk); logf_("COSWarn: ", b, 0, 0, 0); return 0; }
+H(OSLogPrintf) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[3], a, 4, f, 0, stk); logf_("OSLog: ", b, 0, 0, 0); return 0; }
+H(OSConsoleWrite) { char b[160]; u32 n = a[1] < 159 ? a[1] : 159; UNUSED; mcpy(b, (void *)a[0], n); b[n] = 0; logf_("Console: ", b, 0, 0, 0); return 0; }
+H(OSPanic) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[2], a, 3, f, 0, stk); logf_("OSPanic: ", (const char *)a[0], 0, a[1], 2); logf_("  msg: ", b, 0, 0, 0); logf_("  fmt: ", (const char *)a[2], " LR", stk[-1], 1); backtrace((u32 *)(stk - 2)); for (;;) idle_poll(); return 0; }
+
+static void backtrace(u32 *fp)
+{
+	int i;
+	for (i = 0; i < 12 && fp && ((u32)fp >> 28) >= 8; i++) {
+		u32 *next = (u32 *)fp[0];
+		if (!next || ((u32)next >> 28) < 8) break;
+		logf_("  bt", 0, 0, next[1], 1);
+		fp = next;
+	}
+}
+
+/* ---- memory ---- */
+H(memcpy) { UNUSED; mcpy((void *)a[0], (void *)a[1], a[2]); return R(a[0]); }
+H(memset) { UNUSED; mset((void *)a[0], (int)a[1], a[2]); return R(a[0]); }
+H(OSBlockSet) { UNUSED; mset((void *)a[0], (int)a[1], a[2]); return R(a[0]); }
+H(DCFlushRange) { UNUSED; flush_range(a[0], a[1]); return 0; }
+H(DCInvalidateRange) { UNUSED; inval_range(a[0], a[1]); return 0; }
+H(DCZeroRange) { UNUSED; mset((void *)a[0], 0, a[1]); return 0; }
+H(OSIsAddressRangeDCValid) { UNUSED; return R(1); }
+H(OSMemoryBarrier) { UNUSED; __asm__ volatile("sync"); return 0; }
+
+static u64 heap_alloc_any(u32 h, u32 size, s32 align)
+{
+	struct exph *e = (struct exph *)h;
+	if (e && e->magic == EXPH_MAGIC) return R(exph_alloc(e, size, align));
+	if (e && e->magic == FRMH_MAGIC) {
+		struct frmh *fh = (struct frmh *)h;
+		u32 al = (u32)(align < 0 ? -align : align), p;
+		if (al < 4) al = 4;
+		if (align >= 0) { p = (fh->head + al - 1) & ~(al - 1); if (p + size > fh->tail) return 0; fh->head = p + size; }
+		else { p = (fh->tail - size) & ~(al - 1); if (p < fh->head) return 0; fh->tail = p; }
+		return R(p);
+	}
+	return R(exph_alloc(heap_mem2, size, align));
+}
+H(MEMCreateExpHeapEx) { UNUSED; return R(exph_create(a[0], a[1])); }
+H(MEMDestroyExpHeap) { UNUSED; ((struct exph *)a[0])->magic = 0; return R(a[0]); }
+H(MEMAllocFromExpHeapEx) { UNUSED; return heap_alloc_any(a[0], a[1], (s32)a[2]); }
+H(MEMFreeToExpHeap) { UNUSED; exph_free((struct exph *)a[0], (void *)a[1]); return 0; }
+H(MEMGetAllocatableSizeForExpHeapEx) { UNUSED; return R(exph_free_total((struct exph *)a[0], 1)); }
+H(MEMGetTotalFreeSizeForExpHeap) { UNUSED; return R(exph_free_total((struct exph *)a[0], 0)); }
+static u32 frmh_make(u32 start, u32 size)
+{
+	struct frmh *fh = (struct frmh *)((start + 31) & ~31u);
+	fh->magic = FRMH_MAGIC; fh->start = (u32)fh + 32; fh->end = start + size; fh->head = fh->start; fh->tail = fh->end;
+	return (u32)fh;
+}
+H(MEMCreateFrmHeapEx) { UNUSED; return R(frmh_make(a[0], a[1])); }
+H(MEMDestroyFrmHeap) { UNUSED; ((struct frmh *)a[0])->magic = 0; return R(a[0]); }
+H(MEMAllocFromFrmHeapEx) { UNUSED; return heap_alloc_any(a[0], a[1], (s32)a[2]); }
+H(MEMGetAllocatableSizeForFrmHeapEx)
+{
+	struct frmh *fh = (struct frmh *)a[0];
+	UNUSED;
+	if (!fh) return 0;
+	if (fh->magic == EXPH_MAGIC) return R(exph_free_total((struct exph *)fh, 1));
+	return R(fh->magic == FRMH_MAGIC ? fh->tail - fh->head : 0);
+}
+H(MEMGetBaseHeapHandle) { UNUSED; logf_("MEMGetBaseHeapHandle", 0, 0, a[0], 2); return R(a[0] < 9 ? base_heap[a[0]] : 0); }
+
+/* default heap: called through the data-import function pointers */
+static void *def_alloc(u32 size) { return exph_alloc(heap_mem2, size, 32); }
+static void *def_alloc_ex(u32 size, s32 align) { return exph_alloc(heap_mem2, size, align); }
+static void def_free(void *p) { exph_free(heap_mem2, p); }
+
+/* ---- system / time ---- */
+static u32 sysinfo[8] __attribute__((aligned(32)));
+H(OSGetSystemInfo) { UNUSED; return R(sysinfo); }
+H(OSGetTime) { u64 t = tb64(); UNUSED; return ((u64)(u32)(t >> 32) << 32) | (u32)t; }
+H(OSGetSystemTime) { u64 t = tb64(); UNUSED; return ((u64)(u32)(t >> 32) << 32) | (u32)t; }
+H(OSGetCoreId) { UNUSED; return R(1); }
+H(OSGetMainCoreId) { UNUSED; return R(1); }
+H(OSGetConsoleType) { UNUSED; return R(0x03000050); }
+H(OSDisableInterrupts) { UNUSED; return R(1); }
+H(OSRestoreInterrupts) { UNUSED; return R(1); }
+H(OSIsHomeButtonMenuEnabled) { UNUSED; return R(1); }
+H(bspGetHardwareVersion) { UNUSED; return R(0x21201000); }
+H(OSTicksToCalendarTime)
+{
+	/* (u64 ticks in r3:r4, OSCalendarTime *ct) - fixed date until the RTC is read */
+	u32 *ct = (u32 *)a[2];
+	UNUSED;
+	if (ct) { mset(ct, 0, 40); ct[0] = 0; ct[1] = 0; ct[2] = 12; ct[3] = 28; ct[4] = 11; ct[5] = 2026; ct[6] = 1; ct[7] = 361; }
+	return 0;
+}
+
+/* ---- threads ---- */
+static u32 os_main_thread;
+H(OSGetCurrentThread) { UNUSED; return R(cur->os); }
+H(OSCreateThread)
+{
+	/* (thread, entry, argc, argv, stack top, stack size, priority, attr) */
+	struct thr *t = thr_new(a[0]);
+	UNUSED;
+	if (!t) return R(0);
+	mset((void *)a[0], 0, 0x6A0);
+	*(u32 *)(a[0]) = 0x74487244;                   /* "tHrD" tag at the start */
+	t->entry = a[1]; t->argc = a[2]; t->argv = a[3]; t->stack = a[4];
+	t->prio = (s32)a[6];
+	t->suspend = 1;
+	t->state = T_READY;
+	t->c.lr = (u32)thread_trampoline;
+	t->c.r1 = (a[4] - 64) & ~15u;
+	*(u32 *)t->c.r1 = 0;
+	t->c.r2 = menu_r2;
+	t->c.gpr[0] = menu_r13;                        /* r13 */
+	t->c.gpr[1] = a[1];                            /* r14 = entry */
+	t->c.gpr[2] = a[2];                            /* r15 = argc */
+	t->c.gpr[3] = a[3];                            /* r16 = argv */
+	return R(1);
+}
+H(OSResumeThread)
+{
+	struct thr *t = thr_of(a[0]);
+	s32 old;
+	UNUSED;
+	if (!t) return R(0);
+	old = (s32)t->suspend;
+	if (t->suspend) t->suspend--;
+	if (!t->suspend && t->prio < cur->prio) yield_();
+	return R(old);
+}
+H(OSJoinThread)
+{
+	struct thr *t = thr_of(a[0]);
+	UNUSED;
+	if (!t) return R(0);
+	while (t->state != T_DONE) block_on(a[0], 0);
+	if (a[1]) *(s32 *)a[1] = t->ret;
+	t->state = T_FREE;
+	return R(1);
+}
+H(OSIsThreadTerminated) { struct thr *t = thr_of(a[0]); UNUSED; return R(!t || t->state == T_DONE); }
+H(OSYieldThread) { UNUSED; yield_(); return 0; }
+H(OSSleepTicks)
+{
+	u64 ticks = ((u64)a[0] << 32) | a[1];
+	UNUSED;
+	/* Wii U timebase (62.15625 MHz) vs Wii (60.75 MHz): close enough for sleeping */
+	cur->state = T_SLEEP;
+	cur->wake = tb64() + ticks;
+	schedule();
+	return 0;
+}
+H(OSGetThreadPriority) { struct thr *t = thr_of(a[0]); UNUSED; return R(t ? t->prio : 16); }
+H(OSSetThreadSpecific) { UNUSED; if (a[0] < 16) cur->specific[a[0]] = a[1]; return 0; }
+H(OSGetThreadSpecific) { UNUSED; return R(a[0] < 16 ? cur->specific[a[0]] : 0); }
+H(OSSetThreadAffinity) { UNUSED; return R(1); }
+H(OSSetThreadName) { UNUSED; return 0; }
+H(OSSetThreadCleanupCallback) { UNUSED; return 0; }
+H(__gh_errno_ptr) { UNUSED; return R(&cur->err); }
+H(__gh_set_errno) { UNUSED; cur->err = (s32)a[0]; return 0; }
+
+/* ---- mutexes: OSMutex is 0x2C bytes; we use word 4 = owner, word 5 = count ---- */
+H(OSInitMutex) { u32 *m = (u32 *)a[0]; UNUSED; mset(m, 0, 0x2C); m[0] = 0x6D557458; return 0; }
+H(OSLockMutex)
+{
+	u32 *m = (u32 *)a[0];
+	UNUSED;
+	while (m[4] && m[4] != cur->os) block_on(a[0], 0);
+	m[4] = cur->os; m[5]++;
+	return 0;
+}
+H(OSTryLockMutex)
+{
+	u32 *m = (u32 *)a[0];
+	UNUSED;
+	if (m[4] && m[4] != cur->os) return R(0);
+	m[4] = cur->os; m[5]++;
+	return R(1);
+}
+H(OSUnlockMutex)
+{
+	u32 *m = (u32 *)a[0];
+	UNUSED;
+	if (m[4] == cur->os && m[5] && --m[5] == 0) { m[4] = 0; wake_one(a[0]); }
+	return 0;
+}
+H(OSFastMutex_Init) { UNUSED; mset((void *)a[0], 0, 0x2C); return 0; }
+
+/* ---- events: OSEvent 0x24 bytes, word 4 = value, word 5 = mode (0 manual, 1 auto) ---- */
+H(OSInitEvent) { u32 *e = (u32 *)a[0]; UNUSED; mset(e, 0, 0x24); e[0] = 0x65566E54; e[4] = a[1]; e[5] = a[2]; return 0; }
+H(OSSignalEvent)
+{
+	u32 *e = (u32 *)a[0];
+	UNUSED;
+	if (e[5] == 1) { if (!wake_one(a[0])) e[4] = 1; }
+	else { e[4] = 1; wake_all(a[0]); }
+	return 0;
+}
+H(OSResetEvent) { UNUSED; ((u32 *)a[0])[4] = 0; return 0; }
+H(OSWaitEvent)
+{
+	u32 *e = (u32 *)a[0];
+	UNUSED;
+	if (e[4]) { if (e[5] == 1) e[4] = 0; return 0; }
+	block_on(a[0], 0);
+	return 0;
+}
+H(OSWaitEventWithTimeout)
+{
+	u32 *e = (u32 *)a[0];
+	u64 ns = ((u64)a[2] << 32) | a[3];
+	UNUSED;
+	if (e[4]) { if (e[5] == 1) e[4] = 0; return R(1); }
+	block_on(a[0], ns * 61 / 1000 + 1);
+	return R(cur->ret == 0);
+}
+
+/* ---- message queues: OSMessageQueue 0x38: word 4 = array, 5 = size, 6 = first, 7 = used ---- */
+H(OSInitMessageQueue) { u32 *q = (u32 *)a[0]; UNUSED; mset(q, 0, 0x38); q[0] = 0x6D536751; q[4] = a[1]; q[5] = a[2]; return 0; }
+H(OSSendMessage)
+{
+	u32 *q = (u32 *)a[0], *msg = (u32 *)a[1];
+	UNUSED;
+	while (q[7] >= q[5]) { if (!(a[2] & 1)) return R(0); block_on(a[0] + 1, 0); }
+	mcpy((u32 *)q[4] + 4 * ((q[6] + q[7]) % q[5]), msg, 16);
+	q[7]++;
+	wake_one(a[0]);
+	return R(1);
+}
+H(OSReceiveMessage)
+{
+	u32 *q = (u32 *)a[0], *msg = (u32 *)a[1];
+	UNUSED;
+	while (!q[7]) { if (!(a[2] & 1)) return R(0); block_on(a[0], 0); }
+	mcpy(msg, (u32 *)q[4] + 4 * q[6], 16);
+	q[6] = (q[6] + 1) % q[5]; q[7]--;
+	wake_one(a[0] + 1);
+	return R(1);
+}
+
+/* ---- rendezvous ---- */
+H(OSInitRendezvous) { UNUSED; mset((void *)a[0], 0, 16); return 0; }
+H(OSWaitRendezvous) { UNUSED; return R(1); }
+
+/* ---- alarms: OSAlarm 0x58 bytes ---- */
+H(OSCreateAlarm) { UNUSED; mset((void *)a[0], 0, 0x58); alarm_of(a[0], 1); return 0; }
+H(OSSetAlarm)
+{
+	struct alarm *al = alarm_of(a[0], 1);
+	u64 t = ((u64)a[2] << 32) | a[3];
+	UNUSED;
+	if (al) { al->when = tb64() + t; al->period = 0; al->cb = a[4]; al->on = 1; }
+	return R(1);
+}
+H(OSSetPeriodicAlarm)
+{
+	struct alarm *al = alarm_of(a[0], 1);
+	u64 start = ((u64)a[2] << 32) | a[3], per = ((u64)a[4] << 32) | a[5];
+	UNUSED;
+	if (al) { al->when = start > tb64() ? start : tb64() + per; al->period = per ? per : 1; al->cb = a[6]; al->on = 1; }
+	return R(1);
+}
+H(OSCancelAlarm) { struct alarm *al = alarm_of(a[0], 0); UNUSED; if (al) al->on = 0; return R(1); }
+H(OSSetAlarmUserData) { UNUSED; ((u32 *)a[0])[0x14] = a[1]; return 0; }
+H(OSGetAlarmUserData) { UNUSED; return R(((u32 *)a[0])[0x14]); }
+
+/* ---- dynamic loading: handles are ids, exports get stubs made at runtime ---- */
+#define DYNSTUBS 512
+static u32 dynstub[DYNSTUBS * 2] __attribute__((aligned(32)));
+static const char *dynname[DYNSTUBS];
+static int ndyn;
+static u32 dyn_stub_for(const char *name)
+{
+	int i;
+	u32 addr;
+	for (i = 0; i < ndyn; i++) if (!scmp(dynname[i], name)) return (u32)&dynstub[i * 2];
+	if (ndyn >= DYNSTUBS) return 0;
+	i = ndyn++;
+	dynname[i] = name;
+	addr = (u32)&dynstub[i * 2];
+	dynstub[i * 2] = 0x39600000 | (0x4000 + i);                       /* li r11, 0x4000+i */
+	dynstub[i * 2 + 1] = 0x48000000 | (((u32)hle_entry - (addr + 4)) & 0x03FFFFFC);
+	icache_range(addr, 8);
+	return addr;
+}
+H(OSDynLoad_Acquire) { UNUSED; if (a[1]) *(u32 *)a[1] = 0x4C494200 | (a[0] & 0xFF); logf_("DynLoad acquire ", (const char *)a[0], 0, 0, 0); return R(0); }
+H(OSDynLoad_Release) { UNUSED; return 0; }
+H(OSDynLoad_SetAllocator) { UNUSED; return 0; }
+H(OSDynLoad_FindExport)
+{
+	/* (handle, isData, name, &addr) - names are kept, so copy them */
+	static char names[DYNSTUBS][48];
+	const char *n = (const char *)a[2];
+	int k;
+	UNUSED;
+	for (k = 0; k < 47 && n[k]; k++) names[ndyn][k] = n[k];
+	names[ndyn][k] = 0;
+	if (a[1]) { u32 *slot = (u32 *)exph_alloc(heap_mem2, 64, 32); mset(slot, 0, 64); *(u32 *)a[3] = (u32)slot; }
+	else *(u32 *)a[3] = dyn_stub_for(names[ndyn]);
+	logf_("DynLoad export ", n, 0, 0, 0);
+	return R(0);
+}
+
+/* ---- misc stubs that need a non-zero answer ---- */
+H(OSGetSharedData) { UNUSED; return R(0); }
+H(ENVGetEnvironmentVariable) { UNUSED; if (a[1] && a[2]) *(char *)a[1] = 0; return R(-1); }
+H(OSIsDebuggerPresent) { UNUSED; return R(0); }
+H(OSGetSystemMode) { UNUSED; return R(0); }
+H(OSGetBootPMFlags) { UNUSED; return R(0); }
+H(_Exit) { UNUSED; LOG("menu called _Exit"); for (;;) idle_poll(); return 0; }
+H(exit) { UNUSED; LOG("menu called exit"); for (;;) idle_poll(); return 0; }
+
+struct hentry { const char *name; hle_fn fn; };
+#define E(n) { #n, h_##n }
+static const struct hentry table[] = {
+	E(OSReport), E(COSWarn), E(OSLogPrintf), E(OSConsoleWrite), E(OSPanic),
+	E(memcpy), { "memmove", h_memcpy }, { "OSBlockMove", h_memcpy }, E(memset), E(OSBlockSet),
+	E(DCFlushRange), { "DCStoreRange", h_DCFlushRange }, E(DCInvalidateRange), E(DCZeroRange),
+	E(OSIsAddressRangeDCValid), E(OSMemoryBarrier),
+	E(MEMCreateExpHeapEx), E(MEMDestroyExpHeap), E(MEMAllocFromExpHeapEx), E(MEMFreeToExpHeap),
+	E(MEMGetAllocatableSizeForExpHeapEx), E(MEMGetTotalFreeSizeForExpHeap),
+	E(MEMCreateFrmHeapEx), E(MEMDestroyFrmHeap), E(MEMAllocFromFrmHeapEx), E(MEMGetAllocatableSizeForFrmHeapEx),
+	E(MEMGetBaseHeapHandle),
+	E(OSGetSystemInfo), E(OSGetTime), E(OSGetSystemTime), E(OSGetCoreId), E(OSGetMainCoreId), E(OSGetConsoleType),
+	E(OSDisableInterrupts), E(OSRestoreInterrupts), E(OSIsHomeButtonMenuEnabled), E(bspGetHardwareVersion),
+	E(OSTicksToCalendarTime),
+	E(OSGetCurrentThread), E(OSCreateThread), E(OSResumeThread), E(OSJoinThread), E(OSIsThreadTerminated),
+	E(OSYieldThread), E(OSSleepTicks), E(OSGetThreadPriority), E(OSSetThreadSpecific), E(OSGetThreadSpecific),
+	E(OSSetThreadAffinity), E(OSSetThreadName), E(OSSetThreadCleanupCallback), E(__gh_errno_ptr), E(__gh_set_errno),
+	E(OSInitMutex), E(OSLockMutex), E(OSTryLockMutex), E(OSUnlockMutex),
+	E(OSFastMutex_Init), { "OSFastMutex_Lock", h_OSLockMutex }, { "OSFastMutex_Unlock", h_OSUnlockMutex },
+	E(OSInitEvent), E(OSSignalEvent), E(OSResetEvent), E(OSWaitEvent), E(OSWaitEventWithTimeout),
+	E(OSInitMessageQueue), E(OSSendMessage), E(OSReceiveMessage), E(OSInitRendezvous), E(OSWaitRendezvous),
+	E(OSCreateAlarm), E(OSSetAlarm), E(OSSetPeriodicAlarm), E(OSCancelAlarm), E(OSSetAlarmUserData), E(OSGetAlarmUserData),
+	E(OSDynLoad_Acquire), E(OSDynLoad_Release), E(OSDynLoad_SetAllocator), E(OSDynLoad_FindExport),
+	E(OSGetSharedData), E(ENVGetEnvironmentVariable), E(OSIsDebuggerPresent), E(OSGetSystemMode), E(OSGetBootPMFlags),
+	E(_Exit), E(exit), { "__PPCExit", h_exit },
+};
+
+u64 hle_dispatch(u32 id, u32 *a, double *f, u32 *stk)
+{
+	hle_fn fn = 0;
+	const char *name;
+	ncalls++;
+	if (id < H->nf) { fn = handler[id]; name = imp_name(id); }
+	else if (id >= 0x4000 && id < 0x4000 + (u32)ndyn) {
+		int k;
+		name = dynname[id - 0x4000];
+		for (k = 0; k < (int)(sizeof table / sizeof table[0]); k++) if (!scmp(table[k].name, name)) { fn = table[k].fn; break; }
+	} else if (id == 0x7FFF) { logf_("!! call to undefined symbol, LR", 0, 0, ((u32 *)stk)[-1], 1); return 0; }
+	else name = "?";
+	if (fn) return fn(a, f, stk);
+	if (id < H->nf && !logged[id]) {
+		logged[id] = 1;
+		nunknown++;
+		logf_("stub ", imp_lib(id), ":", 0, 0);
+		logf_("     ", name, 0, 0, 0);
+	}
+	return 0;
+}
+
+/* --------------------------------------------------------------------------------------------- */
+/* exceptions: show where the menu crashed                                                       */
+/* --------------------------------------------------------------------------------------------- */
+/* (later: install handlers at 0x300/0x400/0x700 that print SRR0, DAR and LR) */
+
+/* --------------------------------------------------------------------------------------------- */
+int rt_main(void)
+{
+	u32 i, k;
+	static u32 handler_store[2048], logged_store[600];
+	struct thr *t;
+
+	sim = SIM_MAGIC == 0x53494D55;               /* "SIMU" */
+	if (!sim) {
+		colors_init();
+		video_init();
+		ipc_init();
+		ipc_probe_path_mode();
+		si_init();
+	}
+	H = (const struct imghdr *)menu_meta;
+	LOG("Wii U Menu port: runtime start");
+	if (H->magic != 0x5755494D) { LOG("!! bad image header"); for (;;) ; }
+	if (H->nf > 2048) { LOG("!! too many imports"); for (;;) ; }
+	handler = (hle_fn *)handler_store;
+	logged = (u8 *)logged_store;
+
+	/* heaps */
+	heap_mem2 = exph_create(MEM2_START, MEM2_END - MEM2_START);
+	heap_mem1 = 0;
+	base_heap[0] = frmh_make(MEM1_FREE_START, MEM1_FREE_END - MEM1_FREE_START);   /* MEM1: frame heap */
+	base_heap[1] = (u32)heap_mem2;                                                  /* MEM2: expanded heap */
+	base_heap[8] = frmh_make((u32)exph_alloc(heap_mem2, 0x00200000, 64), 0x00200000);  /* foreground bucket */
+	sysinfo[0] = 243000000; sysinfo[1] = 0; sysinfo[2] = 729000000;    /* bus clock, core clock */
+
+	/* resolve imports */
+	for (i = 0; i < H->nf; i++) {
+		handler[i] = 0;
+		for (k = 0; k < sizeof table / sizeof table[0]; k++) if (!scmp(table[k].name, imp_name(i))) { handler[i] = table[k].fn; break; }
+	}
+	for (i = 0; i < H->nd; i++) {
+		u32 *slot = (u32 *)dimp_addr(i);
+		const char *n = dimp_name(i);
+		if (!scmp(n, "MEMAllocFromDefaultHeap")) slot[0] = (u32)def_alloc;
+		else if (!scmp(n, "MEMAllocFromDefaultHeapEx")) slot[0] = (u32)def_alloc_ex;
+		else if (!scmp(n, "MEMFreeToDefaultHeap")) slot[0] = (u32)def_free;
+		else if (!scmp(n, "__gh_FOPEN_MAX")) slot[0] = 20;
+	}
+	/* trampoline at the image base */
+	*(u32 *)H->base = 0x48000000 | (((u32)hle_entry - H->base) & 0x03FFFFFC);
+	mset((void *)H->bss, 0, H->bss_size);
+	flush_range(H->base, H->size);
+	icache_range(H->base, H->size);
+	menu_r2 = H->sda2; menu_r13 = H->sda;
+
+	/* The menu reserves six sead heaps totalling 883 MB (table in .rodata: name, size).
+	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
+	{
+		static const struct { const char *name; u32 size; } fit[] = {
+			{ "GroupSys", 0x00600000 }, { "GroupGfx", 0x00800000 }, { "GroupRes", 0x00A00000 },
+			{ "GroupSnd", 0x00200000 }, { "GroupScene", 0x00800000 }, { "GroupMii", 0x00300000 },
+		};
+		u32 *tab = 0, ad;
+		for (ad = H->base; ad < H->base + H->size - 48 && !tab; ad += 4) {
+			u32 *w = (u32 *)ad;
+			if (w[1] == 0x3600000 && w[3] == 0x6400000 && w[5] == 0x6000000) tab = w;
+		}
+		if (tab) {
+			for (k = 0; k < 6; k++) if (!scmp((const char *)tab[k * 2], fit[k].name)) tab[k * 2 + 1] = fit[k].size;
+			LOG("sead heap table resized (883 MB -> 37 MB)");
+		} else LOG("!! sead heap table not found");
+	}
+
+	/* main thread */
+	os_main_thread = (u32)exph_alloc(heap_mem2, 0x6A0, 32);
+	mset((void *)os_main_thread, 0, 0x6A0);
+	t = thr_new(os_main_thread);
+	t->prio = 16; t->state = T_READY;
+	t->stack = (u32)exph_alloc(heap_mem2, 0x100000, 32) + 0x100000;
+	t->c.lr = (u32)thread_trampoline;
+	t->c.r1 = (t->stack - 64) & ~15u;
+	*(u32 *)t->c.r1 = 0;
+	t->c.r2 = menu_r2;
+	t->c.gpr[0] = menu_r13;
+	t->c.gpr[1] = H->entry;
+	t->c.gpr[2] = 1;
+	{
+		u32 *argv = (u32 *)exph_alloc(heap_mem2, 32, 32);
+		argv[0] = (u32)"men.rpx"; argv[1] = 0;
+		t->c.gpr[3] = (u32)argv;
+	}
+	LOG("starting men.rpx");
+	cur = 0;
+	schedule();
+	LOG("all menu threads ended");
+	for (;;) idle_poll();
+	return 0;
+}
+
+static void idle_poll(void) { if (!sim) bt_poll(); }
+
+/* 64-bit division helpers (no compiler runtime in this freestanding build) */
+u64 __udivmoddi4(u64 n, u64 d, u64 *rem)
+{
+	u64 q = 0, r = 0;
+	int i;
+	if (!d) { if (rem) *rem = 0; return ~0ull; }
+	for (i = 63; i >= 0; i--) {
+		r = (r << 1) | ((n >> i) & 1);
+		if (r >= d) { r -= d; q |= 1ull << i; }
+	}
+	if (rem) *rem = r;
+	return q;
+}
+u64 __udivdi3(u64 n, u64 d) { return __udivmoddi4(n, d, 0); }
+u64 __umoddi3(u64 n, u64 d) { u64 r; __udivmoddi4(n, d, &r); return r; }
+s64 __divdi3(s64 n, s64 d) { int neg = (n < 0) ^ (d < 0); u64 q = __udivmoddi4(n < 0 ? -(u64)n : (u64)n, d < 0 ? -(u64)d : (u64)d, 0); return neg ? -(s64)q : (s64)q; }
+s64 __moddi3(s64 n, s64 d) { u64 r; __udivmoddi4(n < 0 ? -(u64)n : (u64)n, d < 0 ? -(u64)d : (u64)d, &r); return n < 0 ? -(s64)r : (s64)r; }

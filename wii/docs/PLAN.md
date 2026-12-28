@@ -45,6 +45,15 @@ code is not recompiled. What changes is everything around it.
 3. gx2 → GX until the first picture.
 4. Wiimote input, assets, remaining screens, Miis, Wii channels in the app drawer.
 
+## Findings
+
+- Stage 1 (PC harness): the original menu code starts, prints `### Application Start Time ###`,
+  initializes ProcUI, FS, save data, creates its sead heaps and reaches GX2 setup
+  (`GX2SetupContextStateEx`, `GX2CalcTVSize`).
+- The menu reserves six sead heaps totalling 883 MB: GroupSys 54 MB, GroupGfx 100 MB,
+  GroupRes 96 MB, GroupSnd 8 MB, GroupScene 456 MB, GroupMii 128 MB. The runtime shrinks them to
+  37 MB in total (6/8/10/2/8/3 MB); actual use still has to be measured.
+
 ## Notes
 
 - `wii/tools/trace_imports.py` runs the converted image in a CPU emulator on the PC to list the
