@@ -8,7 +8,7 @@
  */
 
 /* ---- display lists: we record calls (id + registers) and replay them ---- */
-struct dlrec { u32 id; u32 a[8]; double f[6]; };
+struct dlrec { u32 id, pad; u32 a[8]; double f[6]; u32 pad2[2]; };     /* 96 bytes: GX2 lists are 32-byte multiples */
 static struct { u32 buf, size, used; int on; } dl;
 static int dl_replaying;
 static int gx2_is_recordable(u32 id);
@@ -46,32 +46,53 @@ static int fmt_block(u32 fmt) { u32 f = fmt & 0x3F; return f >= 0x31 && f <= 0x3
 static u32 fmt_block_bytes(u32 fmt) { u32 f = fmt & 0x3F; return (f == 0x31 || f == 0x34) ? 8 : 16; }
 
 /* GX2Surface: dim, width, height, depth, mipLevels, format, aa, use, imageSize, image, mipmapSize,
-   mipmaps, tileMode, swizzle, alignment, pitch, mipLevelOffset[13] */
+   mipmaps, tileMode, swizzle, alignment, pitch, mipLevelOffset[13].
+   Sizes follow AddrLib for thin1 tiling (4 banks, 2 pipes, 256-byte groups): the menu checks them,
+   and CPU-written textures must be untiled the same way before GX uses them. */
+static void level_layout(u32 we, u32 he, u32 bpp, u32 req, u32 *mode, u32 *pitch, u32 *ph, u32 *align)
+{
+	u32 m = req, pa;
+	if (m == 0 || m >= 4) {
+		pa = 32 * ((256 / bpp / 8) > 1 ? 256 / bpp / 8 : 1);
+		m = (we >= pa && he >= 16) ? 4 : 2;                 /* 2D thin1, or 1D for small levels */
+	}
+	if (m == 4) {
+		pa = 32 * ((256 / bpp / 8) > 1 ? 256 / bpp / 8 : 1);
+		*pitch = (we + pa - 1) / pa * pa; *ph = (he + 15) & ~15u; *align = 0x800 * (bpp >= 64 ? 2 : 1);
+	} else if (m == 2 || m == 3) {
+		u32 p = (we + 7) & ~7u;
+		while ((p * 8 * bpp / 8) % 256) p += 8;
+		*pitch = p; *ph = (he + 7) & ~7u; *align = 256; m = 2;
+	} else {
+		u32 al = 256 * 8 / bpp; if (al < 64) al = 64;
+		*pitch = (we + al - 1) / al * al; *ph = he; *align = 256; m = 1;
+	}
+	*mode = m;
+}
 static void surface_calc(u32 *s)
 {
 	u32 w = s[1] ? s[1] : 1, h = s[2] ? s[2] : 1, d = s[3] ? s[3] : 1, mips = s[4] ? s[4] : 1, fmt = s[5];
-	u32 pitch, size, total = 0, lv, mw = w, mh = h;
+	u32 blk = fmt_block(fmt) ? 4 : 1, bpp = fmt_block(fmt) ? fmt_block_bytes(fmt) * 8 : fmt_bpp(fmt);
+	u32 req = s[12], lv, total = 0, mw = w, mh = h;
+	if (bpp < 8) bpp = 8;
 	for (lv = 0; lv < mips && lv < 14; lv++) {
-		if (fmt_block(fmt)) {
-			u32 bw = (mw + 3) / 4, bh = (mh + 3) / 4;
-			pitch = (bw + 7) & ~7u;
-			size = pitch * bh * fmt_block_bytes(fmt) * d;
-			if (lv == 0) s[15] = pitch * 4;
+		u32 mode, pitch, ph, al, size;
+		level_layout((mw + blk - 1) / blk, (mh + blk - 1) / blk, bpp, req, &mode, &pitch, &ph, &al);
+		size = pitch * ph * (bpp / 8) * d;
+		if (lv == 0) {
+			s[8] = (size + al - 1) & ~(al - 1); s[12] = mode; s[14] = al; s[15] = pitch * blk;
 		} else {
-			pitch = (mw + 31) & ~31u;
-			size = pitch * mh * (fmt_bpp(fmt) / 8 ? fmt_bpp(fmt) / 8 : 1) * d;
-			if (lv == 0) s[15] = pitch;
+			total = (total + al - 1) & ~(al - 1);
+			if (lv - 1 < 13) s[16 + lv - 1] = total;
+			total += size;
 		}
-		size = (size + 0x7FF) & ~0x7FFu;
-		if (lv == 0) s[8] = size;
-		else { if (lv >= 2 && lv - 1 < 13) s[16 + lv - 1] = total; total += size; }
 		mw = mw > 1 ? mw / 2 : 1;
 		mh = mh > 1 ? mh / 2 : 1;
 	}
-	s[10] = total;
+	s[10] = (total + 0xFF) & ~0xFFu;
 	if (mips > 1) s[16] = 0;
-	s[12] = 1;                 /* linear aligned */
-	s[14] = 0x800;
+	/* colour/depth buffers that are never sampled live in the EFB: keep only a token allocation */
+	if ((s[7] & 6) && !(s[7] & 1)) { s[8] = 0x800; s[10] = 0; }
 }
 
 /* ---- handlers ---- */
@@ -95,19 +116,21 @@ H(GX2CalcDepthBufferHiZInfo) { UNUSED; if (a[1]) *(u32 *)a[1] = 0; if (a[2]) *(u
 H(GX2CalcFetchShaderSizeEx) { UNUSED; return R(a[0] * 16 + 64); }
 H(GX2InitFetchShaderEx)
 {
-	/* (fs, buffer, count, attribs, type, tess) -> keep a pointer to the attribute table */
+	/* (fs, buffer, count, attribs, type, tess). GX2FetchShader is 0x20 bytes: type, regs, size,
+	   data, attribCount, numDivisors, divisors[2]. regs holds our pointer to the attribute table. */
 	u32 *fs = (u32 *)a[0];
 	UNUSED;
-	mset(fs, 0, 0x30);
+	if (!fs) return 0;
+	mset(fs, 0, 0x20);
 	fs[0] = a[4];
-	fs[1] = a[3];              /* our use: attribute stream descriptions */
-	fs[5] = a[0] ? a[2] * 16 + 64 : 0;
-	fs[6] = a[1];
-	fs[7] = a[2];
+	fs[1] = a[3];
+	fs[2] = a[2] * 16 + 64;
+	fs[3] = a[1];
+	fs[4] = a[2];
 	return 0;
 }
-H(GX2CalcGeometryShaderInputRingBufferSize) { UNUSED; return R(0x1000); }
-H(GX2CalcGeometryShaderOutputRingBufferSize) { UNUSED; return R(0x1000); }
+H(GX2CalcGeometryShaderInputRingBufferSize) { UNUSED; return R(a[0] << 14); }
+H(GX2CalcGeometryShaderOutputRingBufferSize) { UNUSED; return R(a[0] << 14); }
 H(GX2GetVertexShaderGPRs) { UNUSED; return R(64); }
 H(GX2GetPixelShaderGPRs) { UNUSED; return R(64); }
 H(GX2GetGeometryShaderGPRs) { UNUSED; return R(32); }
@@ -189,6 +212,25 @@ static u64 gx2_replay(u32 buf, u32 size)
 H(GX2CallDisplayList) { UNUSED; return gx2_replay(a[0], a[1]); }
 H(GX2DirectCallDisplayList) { UNUSED; return gx2_replay(a[0], a[1]); }
 
+/* context states: the shadow display list is a short list of no-op records in our format */
+static void ctx_dl_init(u32 st)
+{
+	u32 *w = (u32 *)(st + 0x9900), k;
+	for (k = 0; k < 0x100 / 4; k++) w[k] = 0xFFFFFFFF;
+	*(u32 *)(st + 0x9800) = 0x100;
+}
+H(GX2SetupContextStateEx) { UNUSED; if (a[0]) ctx_dl_init(a[0]); return 0; }
+H(GX2SetupContextState) { UNUSED; if (a[0]) ctx_dl_init(a[0]); return 0; }
+H(GX2GetContextStateDisplayList)
+{
+	UNUSED;
+	if (a[0] && *(u32 *)(a[0] + 0x9800) != 0x100) ctx_dl_init(a[0]);
+	if (a[1]) *(u32 *)a[1] = a[0] + 0x9900;
+	if (a[2]) *(u32 *)a[2] = 0x100;
+	return 0;
+}
+H(GX2SetContextState) { UNUSED; return 0; }
+
 /* draws and clears: counted for now */
 H(GX2DrawEx) { UNUSED; gx2_draws++; gx2_draws_frame++; return 0; }
 H(GX2DrawIndexedEx) { UNUSED; gx2_draws++; gx2_draws_frame++; return 0; }
@@ -209,6 +251,7 @@ static const struct hentry gx2_table[] = {
 	GE(GX2CPUTimeToGPUTime), GE(GX2GPUTimeToCPUTime), GE(GX2WaitForVsync), GE(GX2SwapScanBuffers),
 	GE(GX2DrawDone), GE(GX2Flush), GE(GX2BeginDisplayListEx), GE(GX2EndDisplayList), GE(GX2GetCurrentDisplayList),
 	GE(GX2GetDisplayListWriteStatus), GE(GX2CallDisplayList), GE(GX2DirectCallDisplayList),
+	GE(GX2SetupContextStateEx), GE(GX2SetupContextState), GE(GX2GetContextStateDisplayList), GE(GX2SetContextState),
 	GE(GX2DrawEx), GE(GX2DrawIndexedEx), GE(GX2ClearColor), GE(GX2ClearBuffersEx), GE(GX2ClearDepthStencilEx),
 };
 
@@ -220,6 +263,7 @@ static int gx2_is_recordable(u32 id)
 	if (!scmp(n, "GX2EndDisplayList") || !scmp(n, "GX2GetCurrentDisplayList") || !scmp(n, "GX2GetDisplayListWriteStatus")) return 0;
 	if (n[3] == 'C' && n[4] == 'a' && n[5] == 'l' && n[6] == 'c') return 0;      /* GX2Calc* */
 	if (n[3] == 'G' && n[4] == 'e' && n[5] == 't') return 0;                     /* GX2Get* */
+	if (!scmp(n, "GX2SetupContextStateEx") || !scmp(n, "GX2SetupContextState")) return 0;
 	if (n[3] == 'I' && n[4] == 'n' && n[5] == 'i' && n[6] == 't') return 0;      /* GX2Init* */
 	return 1;
 }

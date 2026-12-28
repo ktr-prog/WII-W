@@ -11,7 +11,44 @@
 #define FS_NOT_FOUND (-6)
 #define FS_PERMISSION (-10)
 
-struct fh { int used, isdir; struct fatfile f; u32 pos, cclus, cidx; char path[200]; u32 dirpos; };
+struct fh { int used, isdir; struct fatfile f; u32 pos, cclus, cidx; char path[200]; u32 dirpos; int ram; };
+
+/* RAM files: anything the menu writes (save data, Mii database) lives in memory for the session.
+   They shadow SD files of the same path. */
+struct ramf { int used; char path[200]; u8 *data; u32 size, cap; };
+#define MAXRAMF 24
+static struct ramf ramfs[MAXRAMF];
+static struct ramf *ramf_find(const char *mp)
+{
+	int i;
+	for (i = 0; i < MAXRAMF; i++) if (ramfs[i].used && !scmp(ramfs[i].path, mp)) return &ramfs[i];
+	return 0;
+}
+static struct ramf *ramf_create(const char *mp)
+{
+	int i;
+	struct ramf *r = ramf_find(mp);
+	if (r) return r;
+	for (i = 0; i < MAXRAMF; i++) if (!ramfs[i].used) break;
+	if (i == MAXRAMF) return 0;
+	r = &ramfs[i];
+	mset(r, 0, sizeof *r);
+	r->used = 1;
+	{ int k; for (k = 0; mp[k] && k < 199; k++) r->path[k] = mp[k]; r->path[k] = 0; }
+	return r;
+}
+static int ramf_reserve(struct ramf *r, u32 need)
+{
+	u8 *n;
+	u32 cap;
+	if (need <= r->cap) return 1;
+	cap = need < 0x1000 ? 0x1000 : need + need / 2;
+	n = (u8 *)exph_alloc(heap_mem2, cap, 32);
+	if (!n) return 0;
+	if (r->data) { mcpy(n, r->data, r->size); exph_free(heap_mem2, r->data); }
+	r->data = n; r->cap = cap;
+	return 1;
+}
 #define MAXFH 32
 static struct fh fhs[MAXFH];
 static char fs_cwd[128] = "/vol/content";
@@ -101,6 +138,18 @@ static s32 fs_open(const char *path, s32 *handle, int dir)
 	struct fatfile ff;
 	if (!fs_mount_sd()) return FS_NOT_FOUND;
 	if (!map_path(path, mp, sizeof mp)) { logf_("FS: no mapping for ", path, 0, 0, 0); return FS_NOT_FOUND; }
+	if (!dir) {
+		struct ramf *r = ramf_find(mp);
+		if (r) {
+			for (i = 0; i < MAXFH; i++) if (!fhs[i].used) break;
+			if (i == MAXFH) return -3;
+			mset(&fhs[i], 0, sizeof fhs[i]);
+			fhs[i].used = 1; fhs[i].ram = (int)(r - ramfs) + 1; fhs[i].f.size = r->size;
+			scpy(fhs[i].path, mp, sizeof fhs[i].path);
+			*handle = i + 1;
+			return FS_OK;
+		}
+	}
 	if (fs_stat_path(mp, &size, &isdir, &ff) != FS_OK || (int)isdir != dir) { logf_("FS: not found ", mp, 0, 0, 0); return FS_NOT_FOUND; }
 	for (i = 0; i < MAXFH; i++) if (!fhs[i].used) break;
 	if (i == MAXFH) return -3;
@@ -115,6 +164,13 @@ static struct fh *fh_of(u32 h) { return (h >= 1 && h <= MAXFH && fhs[h - 1].used
 
 static s32 fs_read(struct fh *h, u32 pos, u32 len, u8 *dst)
 {
+	if (h->ram) {
+		struct ramf *r = &ramfs[h->ram - 1];
+		if (pos >= r->size) return 0;
+		if (pos + len > r->size) len = r->size - pos;
+		mcpy(dst, r->data + pos, len);
+		return (s32)len;
+	}
 	if (pos >= h->f.size) return 0;
 	if (pos + len > h->f.size) len = h->f.size - pos;
 	if (sim) { s32 r = sim_call(1, h->path, pos, len, (u32)dst, 0, 0); return r; }
@@ -145,7 +201,33 @@ H(FSOpenFile)
 	/* (client, block, path, mode, *handle, errMask) */
 	const char *mode = (const char *)a[3];
 	UNUSED;
-	if (mode && (mode[0] == 'w' || mode[0] == 'a' || (mode[0] && mode[1] == '+'))) { logf_("FS: write refused ", (const char *)a[2], 0, 0, 0); return R(FS_PERMISSION); }
+	if (mode && (mode[0] == 'w' || mode[0] == 'a' || (mode[0] && mode[1] == '+'))) {
+		char mp[240];
+		struct ramf *r;
+		s32 hd, res;
+		if (!map_path((const char *)a[2], mp, sizeof mp)) return R(FS_NOT_FOUND);
+		r = ramf_find(mp);
+		if (!r) {                                         /* first write: start from the SD copy, if any */
+			r = ramf_create(mp);
+			if (!r) return R(-3);
+			if (mode[0] != 'w') {
+				u32 size, isdir;
+				struct fatfile ff;
+				if (fs_stat_path(mp, &size, &isdir, &ff) == FS_OK && !isdir && ramf_reserve(r, size)) {
+					struct fh tmp;
+					mset(&tmp, 0, sizeof tmp); tmp.f = ff; tmp.f.size = size; scpy(tmp.path, mp, sizeof tmp.path);
+					if (fs_read(&tmp, 0, size, r->data) == (s32)size) r->size = size;
+				}
+			}
+			logf_("FS: RAM file ", mp, 0, r->size, 2);
+		}
+		if (mode[0] == 'w') r->size = 0;
+		res = fs_open((const char *)a[2], &hd, 0);
+		if (res != FS_OK) return R(res);
+		if (mode[0] == 'a') fh_of((u32)hd)->pos = r->size;
+		*(s32 *)a[4] = hd;
+		return R(FS_OK);
+	}
 	return R(fs_open((const char *)a[2], (s32 *)a[4], 0));
 }
 H(FSCloseFile) { struct fh *h = fh_of(a[2]); UNUSED; if (h) h->used = 0; return R(FS_OK); }
@@ -182,6 +264,7 @@ H(FSGetStat)
 	struct fatfile ff;
 	UNUSED;
 	if (!fs_mount_sd() || !map_path((const char *)a[2], mp, sizeof mp)) return R(FS_NOT_FOUND);
+	{ struct ramf *r = ramf_find(mp); if (r) { fill_stat((u32 *)a[3], r->size, 0); return R(FS_OK); } }
 	if (fs_stat_path(mp, &size, &isdir, &ff) != FS_OK) { logf_("FS: stat missing ", mp, 0, 0, 0); return R(FS_NOT_FOUND); }
 	fill_stat((u32 *)a[3], size, isdir);
 	return R(FS_OK);
@@ -230,13 +313,83 @@ H(FSChangeDir) { UNUSED; scpy(fs_cwd, (const char *)a[2], sizeof fs_cwd); return
 H(FSGetCwd) { UNUSED; scpy((char *)a[2], fs_cwd, a[3]); return R(FS_OK); }
 H(FSGetFreeSpaceSize) { UNUSED; if (a[3]) { ((u32 *)a[3])[0] = 0; ((u32 *)a[3])[1] = 0x10000000; } return R(FS_OK); }
 H(FSGetFreeSpaceSizeAsync) { UNUSED; if (a[3]) { ((u32 *)a[3])[0] = 0; ((u32 *)a[3])[1] = 0x10000000; } fs_async_done(a[0], a[1], FS_OK, a[5]); return R(FS_OK); }
-H(FSWriteFile) { UNUSED; return R(FS_PERMISSION); }
+static s32 fs_write(struct fh *h, u32 pos, u32 len, const u8 *src)
+{
+	struct ramf *r;
+	if (!h || !h->ram) return FS_PERMISSION;
+	r = &ramfs[h->ram - 1];
+	if (!ramf_reserve(r, pos + len)) return -12;            /* storage full */
+	if (pos > r->size) mset(r->data + r->size, 0, pos - r->size);
+	mcpy(r->data + pos, src, len);
+	if (pos + len > r->size) r->size = pos + len;
+	h->f.size = r->size;
+	return (s32)len;
+}
+/* (client, block, buf, size, count, handle, flag, errMask) */
+H(FSWriteFile)
+{
+	struct fh *h = fh_of(a[5]);
+	s32 n;
+	UNUSED;
+	if (!h) return R(-17);
+	n = fs_write(h, h->pos, a[3] * a[4], (const u8 *)a[2]);
+	if (n < 0) return R(n);
+	h->pos += (u32)n;
+	return R(a[3] ? (u32)n / a[3] : 0);
+}
+/* (client, block, buf, size, count, pos, handle, flag, errMask) */
+H(FSWriteFileWithPos)
+{
+	struct fh *h = fh_of(a[6]);
+	s32 n;
+	UNUSED;
+	if (!h) return R(-17);
+	n = fs_write(h, a[5], a[3] * a[4], (const u8 *)a[2]);
+	if (n < 0) return R(n);
+	h->pos = a[5] + (u32)n;
+	return R(a[3] ? (u32)n / a[3] : 0);
+}
+H(FSTruncateFile)
+{
+	struct fh *h = fh_of(a[2]);
+	UNUSED;
+	if (!h || !h->ram) return R(FS_PERMISSION);
+	if (h->pos < ramfs[h->ram - 1].size) ramfs[h->ram - 1].size = h->pos;
+	h->f.size = ramfs[h->ram - 1].size;
+	return R(FS_OK);
+}
+H(FSMakeDir) { UNUSED; return R(FS_OK); }
+H(FSRemove)
+{
+	char mp[240];
+	struct ramf *r;
+	UNUSED;
+	if (!map_path((const char *)a[2], mp, sizeof mp)) return R(FS_NOT_FOUND);
+	r = ramf_find(mp);
+	if (!r) return R(FS_NOT_FOUND);
+	if (r->data) exph_free(heap_mem2, r->data);
+	r->used = 0;
+	return R(FS_OK);
+}
+H(FSRename)
+{
+	char a1[240], a2[240];
+	struct ramf *r;
+	UNUSED;
+	if (!map_path((const char *)a[2], a1, sizeof a1) || !map_path((const char *)a[3], a2, sizeof a2)) return R(FS_NOT_FOUND);
+	r = ramf_find(a1);
+	if (!r) return R(FS_NOT_FOUND);
+	{ struct ramf *o = ramf_find(a2); if (o && o != r) { if (o->data) exph_free(heap_mem2, o->data); o->used = 0; } }
+	scpy(r->path, a2, sizeof r->path);
+	return R(FS_OK);
+}
 H(FSFlushQuota) { UNUSED; return R(FS_OK); }
 H(FSBindMount) { UNUSED; return R(FS_OK); }
 H(FSBindUnmount) { UNUSED; return R(FS_OK); }
 
 #define FE(n) { #n, h_##n }
 static const struct hentry fs_table[] = {
+	FE(FSWriteFileWithPos), FE(FSTruncateFile), FE(FSMakeDir), FE(FSRemove), FE(FSRename),
 	FE(FSInit), FE(FSShutdown), FE(FSAddClient), FE(FSAddClientEx), FE(FSDelClient), FE(FSInitCmdBlock),
 	FE(FSSetStateChangeNotification), FE(FSGetLastError), FE(FSGetLastErrorCodeForViewer), FE(FSGetVolumeState),
 	FE(FSCancelAllCommands), FE(FSOpenFile), FE(FSCloseFile), FE(FSGetStatFile), FE(FSReadFile), FE(FSReadFileWithPos),

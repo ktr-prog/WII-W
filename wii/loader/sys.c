@@ -1,0 +1,178 @@
+/*
+ * System settings the menu asks Cafe OS for: user config (UC*), product settings (MCP_*).
+ * Language and region come from the Wii's own SYSCONF on the NAND. Included from rt.c.
+ */
+
+/* ---- IOS read ---- */
+static s32 ios_read_sync(s32 fd, void *buf, u32 len)
+{
+	req_clear(SLOT_SYNC);
+	M->s[SLOT_SYNC].req.cmd = 3;                     /* IOS_READ */
+	M->s[SLOT_SYNC].req.fd = (u32)fd;
+	M->s[SLOT_SYNC].req.arg[0] = PHYS(buf);
+	M->s[SLOT_SYNC].req.arg[1] = len;
+	dc_flush_range(buf, len);
+	if (ipc_send(SLOT_SYNC)) return -1000;
+	{
+		s32 r = ipc_wait(SLOT_SYNC, 2000);
+		inval_range((u32)buf, len);
+		return r;
+	}
+}
+
+/* ---- Wii SYSCONF ---- */
+static u8 sysconf[0x4000] __attribute__((aligned(32)));
+static int sysconf_ok;
+
+static void sysconf_load(void)
+{
+	s32 fd;
+	if (sysconf_ok || sim) return;
+	fd = ios_open_file_rw("/shared2/sys/SYSCONF", 1);
+	if (fd < 0) { sysconf_ok = -1; return; }
+	sysconf_ok = ios_read_sync(fd, sysconf, sizeof sysconf) == (s32)sizeof sysconf && sysconf[0] == 'S' && sysconf[1] == 'C' ? 1 : -1;
+	ios_close_sync(fd);
+}
+
+/* first data byte of a SYSCONF item (byte/short/long items), or -1 */
+static int sysconf_byte(const char *name)
+{
+	int cnt, i, nl = 0;
+	sysconf_load();
+	if (sysconf_ok != 1) return -1;
+	while (name[nl]) nl++;
+	cnt = (sysconf[4] << 8) | sysconf[5];
+	for (i = 0; i < cnt && i < 0x400; i++) {
+		int off = (sysconf[6 + 2 * i] << 8) | sysconf[7 + 2 * i];
+		int l, k;
+		if (off <= 0 || off >= (int)sizeof sysconf - 0x40) continue;
+		l = (sysconf[off] & 0x1F) + 1;
+		if (l != nl) continue;
+		for (k = 0; k < l && sysconf[off + 1 + k] == (u8)name[k]; k++) ;
+		if (k == l) return sysconf[off + 1 + l];
+	}
+	return -1;
+}
+
+/* Wii language -> Cafe language (Cafe: 0 JA 1 EN 2 FR 3 DE 4 IT 5 ES 6 ZH 7 KO 8 NL 9 PT 10 RU 11 TW) */
+static u32 cafe_language(void)
+{
+	static const u8 map[] = { 0, 1, 3, 2, 5, 4, 8, 6, 6, 7 };
+	int l = sysconf_byte("IPL.LNG");
+	return l >= 0 && l < (int)sizeof map ? map[l] : 3;
+}
+
+/* product area bit: 1 JPN, 2 USA, 4 EUR (from the Wii's region in SYSCONF IPL.SADR is not needed:
+   the menu's own region is EUR in this dump) */
+static u32 cafe_region(void) { return 4; }
+
+/* ---- UC (user config) ---- */
+struct ucitem { const char *name; u32 value; };
+static u32 uc_lookup(const char *n, int *found)
+{
+	static const struct ucitem items[] = {
+		{ "cafe.cntry_reg", 0x4E },            /* Germany */
+		{ "cafe.eco", 0 },
+		{ "cafe.version", 0x8 },
+		{ "cafe.initial_launch", 2 },          /* setup done */
+		{ "cafe.eula_agree", 1 },
+		{ "cafe.eula_version", 0x100 },
+		{ "parent.enable", 0 },
+		{ "parent.rating_flag", 0 },
+		{ "p_acct1.enable", 0 },
+		{ "wii_acct.parent.enable", 0 },
+		{ "spotpass.enable", 0 },
+		{ "spotpass.auto_dl_app", 0 },
+		{ "spotpass.upload_console_info1", 0 },
+		{ "spotpass.upload_console_info2", 0 },
+		{ "tvremo.tv_maker", 0 },
+		{ "tvremo.drc_disp", 0 },
+		{ "avm_cec.tv_first", 0 },
+		{ "avmflg.tv_check", 0 },
+		{ "avm_cec.enable", 0 },
+		{ "btStd.mode", 0 },
+	};
+	unsigned k;
+	if (!scmp(n, "cafe.language")) { *found = 1; return cafe_language(); }
+	for (k = 0; k < sizeof items / sizeof items[0]; k++)
+		if (!scmp(n, items[k].name)) { *found = 1; return items[k].value; }
+	*found = 0;
+	return 0;
+}
+
+H(UCOpen) { UNUSED; return R(1); }
+H(UCClose) { UNUSED; return R(0); }
+
+/* UCSysConfig: name[64], access, dataType, error, dataSize, data (0x54 bytes) */
+H(UCReadSysConfig)
+{
+	u32 cnt = a[1], i;
+	u8 *s = (u8 *)a[2];
+	UNUSED;
+	for (i = 0; i < cnt && s; i++, s += 0x54) {
+		u32 *w = (u32 *)(s + 64);
+		u32 type = w[1], size = w[3];
+		u8 *d = (u8 *)w[4];
+		int found;
+		u32 v = uc_lookup((const char *)s, &found);
+		w[2] = 0;
+		if (!d || !size) continue;
+		mset(d, 0, size);
+		if (type == 1 || size == 1) d[0] = (u8)v;
+		else if (type == 2 || size == 2) *(u16 *)d = (u16)v;
+		else if (size >= 4 && type != 7 && type != 8) *(u32 *)d = v;
+		if (!found) logf_("UC read (default 0) ", (const char *)s, 0, size, 2);
+	}
+	return R(0);
+}
+H(UCWriteSysConfig) { UNUSED; return R(0); }
+H(UCDeleteSysConfig) { UNUSED; return R(0); }
+
+/* ---- MCP ---- */
+H(MCP_Open) { UNUSED; return R(1); }
+H(MCP_Close) { UNUSED; return R(0); }
+
+/* MCPSysProdSettings (0x46 bytes): product_area @0, eeprom_version @4, game_region @8,
+   ntsc_pal[5] @0x10, code_id[3] @0x15, serial_id[12] @0x18, model_number[16] @0x24 */
+H(MCP_GetSysProdSettings)
+{
+	u8 *p = (u8 *)a[1];
+	UNUSED;
+	if (!p) return R(-1);
+	mset(p, 0, 0x46);
+	*(u32 *)(p + 0) = cafe_region();
+	*(u16 *)(p + 4) = 1;
+	*(u32 *)(p + 8) = cafe_region();
+	mcpy(p + 0x10, "PAL", 4);
+	mcpy(p + 0x15, "FEH", 3);
+	mcpy(p + 0x18, "000000000", 10);
+	mcpy(p + 0x24, "WUP-101(03)", 12);
+	return R(0);
+}
+
+/* ---- SAVE: shared data titles (FFL Mii resources live in 0005001B-10056000) ---- */
+static u64 save_path(u32 *a, const char *mid)
+{
+	char *o = (char *)a[3], b[256], *p;
+	u32 n = a[4], k;
+	p = fmt_str(b, "/vol/storage_mlc01/sys/");
+	p = fmt_str(p, mid);
+	p = fmt_hex(p, a[0], 8); *p++ = '/';
+	p = fmt_hex(p, a[1], 8);
+	p = fmt_str(p, mid[0] == 't' ? "/content/" : "/user/common/");
+	p = fmt_str(p, a[2] ? (const char *)a[2] : "");
+	*p = 0;
+	if (!o || !n) return R(-1);
+	for (k = 0; k + 1 < n && b[k]; k++) o[k] = b[k];
+	o[k] = 0;
+	return R(0);
+}
+/* (u64 titleId in r3:r4, dir, buf, size) */
+H(SAVEGetSharedDataTitlePath) { UNUSED; return save_path(a, "title/"); }
+H(SAVEGetSharedSaveDataPath) { UNUSED; return save_path(a, "save/"); }
+
+static const struct hentry sys_table[] = {
+	E(SAVEGetSharedDataTitlePath), E(SAVEGetSharedSaveDataPath),
+	E(UCOpen), E(UCClose), E(UCReadSysConfig), E(UCWriteSysConfig), E(UCDeleteSysConfig),
+	E(MCP_Open), E(MCP_Close), E(MCP_GetSysProdSettings),
+};

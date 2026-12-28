@@ -32,7 +32,7 @@ extern void thread_trampoline(void);
 
 /* simulation flag: the PC-side tracer sets this word before starting (no real hardware) */
 #define SIM_MAGIC (*(volatile u32 *)0x80003F00)
-static int sim;
+static int sim, bigmem;      /* bigmem: measuring run in the harness with lots of extra memory */
 static void backtrace(u32 *fp);
 static void idle_poll(void);
 
@@ -90,8 +90,8 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 #define MEM2_START 0x90100000u
 #define MEM2_END 0x93300000u
 #define MEM1_FREE_START 0x80C00000u      /* MEM1 behind the menu image: second region of the main heap */
-#define MEM1_FREE_END 0x81600000u
-#define MEM1_FRM_START 0x81600000u       /* MEM1 base heap (frame heap) */
+#define MEM1_FREE_END 0x81300000u
+#define MEM1_FRM_START 0x81300000u       /* MEM1 base heap (frame heap) */
 #define MEM1_FRM_END 0x81780000u
 
 /* expanded heap: first fit, blocks with 16-byte header, kept in a list in address order */
@@ -413,8 +413,19 @@ static void backtrace(u32 *fp)
 H(memcpy) { UNUSED; mcpy((void *)a[0], (void *)a[1], a[2]); return R(a[0]); }
 H(memset) { UNUSED; mset((void *)a[0], (int)a[1], a[2]); return R(a[0]); }
 H(OSBlockSet) { UNUSED; mset((void *)a[0], (int)a[1], a[2]); return R(a[0]); }
-H(DCFlushRange) { UNUSED; flush_range(a[0], a[1]); return 0; }
-H(DCInvalidateRange) { UNUSED; inval_range(a[0], a[1]); return 0; }
+/* clip cache operations to real memory (Wii U code may name ranges sized for its 32 MB MEM1) */
+static u32 clip_range(u32 a0, u32 n)
+{
+	u32 e = a0 + n, top;
+	if (a0 >= 0x80000000 && a0 < 0x81800000) top = 0x81800000;
+	else if (a0 >= 0x90000000 && a0 < 0x94000000) top = bigmem ? 0xB4000000 : 0x94000000;
+	else if (bigmem && a0 >= 0x94000000 && a0 < 0xB4000000) top = 0xB4000000;
+	else return 0;
+	if (e > top || e < a0) { static int nw; if (nw++ < 4) { logf_("!! cache range clipped", 0, 0, a0, 1); logf_("   len", 0, 0, n, 1); } e = top; }
+	return e - a0;
+}
+H(DCFlushRange) { UNUSED; flush_range(a[0], clip_range(a[0], a[1])); return 0; }
+H(DCInvalidateRange) { UNUSED; inval_range(a[0], clip_range(a[0], a[1])); return 0; }
 H(DCZeroRange) { UNUSED; mset((void *)a[0], 0, a[1]); return 0; }
 H(OSIsAddressRangeDCValid) { UNUSED; return R(1); }
 H(OSMemoryBarrier) { UNUSED; __asm__ volatile("sync"); return 0; }
@@ -733,6 +744,25 @@ static const struct hentry table[] = {
 #include "sd.c"
 #include "fs.c"
 #include "gx2.c"
+#include "sys.c"
+#include "inflate.c"
+
+static hle_fn find_in(const struct hentry *t, u32 n, const char *name)
+{
+	u32 k;
+	for (k = 0; k < n; k++) if (!scmp(t[k].name, name)) return t[k].fn;
+	return 0;
+}
+#define FIND(t) find_in(t, sizeof t / sizeof t[0], name)
+static hle_fn find_handler(const char *name)
+{
+	hle_fn f = FIND(table);
+	if (!f) f = FIND(fs_table);
+	if (!f) f = FIND(gx2_table);
+	if (!f) f = FIND(sys_table);
+	if (!f) f = FIND(zlib_table);
+	return f;
+}
 
 u64 hle_dispatch(u32 id, u32 *a, double *f, u32 *stk)
 {
@@ -744,9 +774,16 @@ u64 hle_dispatch(u32 id, u32 *a, double *f, u32 *stk)
 		fn = handler[id]; name = imp_name(id);
 	}
 	else if (id >= 0x4000 && id < 0x4000 + (u32)ndyn) {
-		int k;
-		name = dynname[id - 0x4000];
-		for (k = 0; k < (int)(sizeof table / sizeof table[0]); k++) if (!scmp(table[k].name, name)) { fn = table[k].fn; break; }
+		static hle_fn dynfn[DYNSTUBS];
+		static u8 dynlooked[DYNSTUBS];
+		u32 di = id - 0x4000;
+		name = dynname[di];
+		if (!dynlooked[di]) {
+			dynlooked[di] = 1;
+			dynfn[di] = find_handler(name);
+			if (!dynfn[di]) logf_("stub (dynamic) ", name, 0, 0, 0);
+		}
+		fn = dynfn[di];
 	} else if (id == 0x7FFF) { logf_("!! call to undefined symbol, LR", 0, 0, ((u32 *)stk)[-1], 1); return 0; }
 	else name = "?";
 	if (fn) return fn(a, f, stk);
@@ -787,7 +824,11 @@ int rt_main(void)
 	logged = (u8 *)logged_store;
 
 	/* heaps */
-	heap_mem2 = exph_create(MEM2_START, MEM2_END - MEM2_START);
+	bigmem = sim && *(volatile u32 *)0x80003F04 == 0x4249474D;   /* "BIGM": harness maps 256 MB extra */
+	if (bigmem) {
+		heap_mem2 = exph_create(0x94000000, 0x20000000);
+		exph_add_region(heap_mem2, MEM2_START, MEM2_END - MEM2_START);
+	} else heap_mem2 = exph_create(MEM2_START, MEM2_END - MEM2_START);
 	heap_mem1 = 0;
 	exph_add_region(heap_mem2, MEM1_FREE_START, MEM1_FREE_END - MEM1_FREE_START);
 	base_heap[0] = frmh_make(MEM1_FRM_START, MEM1_FRM_END - MEM1_FRM_START);      /* MEM1: frame heap */
@@ -801,6 +842,8 @@ int rt_main(void)
 		for (k = 0; k < sizeof table / sizeof table[0]; k++) if (!scmp(table[k].name, imp_name(i))) { handler[i] = table[k].fn; break; }
 		for (k = 0; !handler[i] && k < sizeof fs_table / sizeof fs_table[0]; k++) if (!scmp(fs_table[k].name, imp_name(i))) { handler[i] = fs_table[k].fn; break; }
 		for (k = 0; !handler[i] && k < sizeof gx2_table / sizeof gx2_table[0]; k++) if (!scmp(gx2_table[k].name, imp_name(i))) { handler[i] = gx2_table[k].fn; break; }
+		for (k = 0; !handler[i] && k < sizeof sys_table / sizeof sys_table[0]; k++) if (!scmp(sys_table[k].name, imp_name(i))) { handler[i] = sys_table[k].fn; break; }
+		for (k = 0; !handler[i] && k < sizeof zlib_table / sizeof zlib_table[0]; k++) if (!scmp(zlib_table[k].name, imp_name(i))) { handler[i] = zlib_table[k].fn; break; }
 	}
 	for (i = 0; i < H->nd; i++) {
 		u32 *slot = (u32 *)dimp_addr(i);
@@ -824,16 +867,35 @@ int rt_main(void)
 			{ "GroupSys", 0x00500000 }, { "GroupGfx", 0x00600000 }, { "GroupRes", 0x01700000 },
 			{ "GroupSnd", 0x00100000 }, { "GroupScene", 0x00800000 }, { "GroupMii", 0x00200000 },
 		};
+		static const u32 big[6] = { 0x2000000, 0x6000000, 0x6000000, 0x1000000, 0x4000000, 0x1000000 };
 		u32 *tab = 0, ad;
 		for (ad = H->base; ad < H->base + H->size - 48 && !tab; ad += 4) {
 			u32 *w = (u32 *)ad;
 			if (w[1] == 0x3600000 && w[3] == 0x6400000 && w[5] == 0x6000000) tab = w;
 		}
 		if (tab) {
-			for (k = 0; k < 6; k++) if (!scmp((const char *)tab[k * 2], fit[k].name)) tab[k * 2 + 1] = fit[k].size;
+			for (k = 0; k < 6; k++) if (!scmp((const char *)tab[k * 2], fit[k].name)) tab[k * 2 + 1] = bigmem ? big[k] : fit[k].size;
 			LOG("sead heap table resized (883 MB -> 45 MB)");
 		} else LOG("!! sead heap table not found");
 	}
+
+	/* agl::DynamicTextureAllocator reserves all of the Wii U's 32 MB MEM1 plus 32 MB of MEM2 for
+	   render targets. Render targets live in the Wii's EFB here (GX2 reports them small), so
+	   3 MB MEM1 + 4 MB MEM2 is plenty. Pattern: lwz r9,0x2b0(r28); lis r8,0x200; lwz r0,0x2ac(r28) */
+	{
+		u32 ad, n = 0;
+		for (ad = H->base; ad < H->base + H->size - 16; ad += 4) {
+			u32 *w = (u32 *)ad;
+			if (w[0] == 0x813c02b0 && w[1] == 0x3d000200 && w[2] == 0x801c02ac && w[3] == 0x3908ff80) {
+				w[0] = 0x3d200040;            /* lis r9, 0x40   -> 4 MB MEM2 */
+				w[1] = 0x3d000030;            /* lis r8, 0x30   -> 3 MB - 0x80 MEM1 (GS ring buffers live here) */
+				n++;
+			}
+		}
+		LOG(n ? "texture allocator resized (64 MB -> 7 MB)" : "!! texture allocator pattern not found");
+	}
+	flush_range(H->base, H->size);
+	icache_range(H->base, H->size);
 
 	/* main thread */
 	os_main_thread = (u32)exph_alloc(heap_mem2, 0x6A0, 32);

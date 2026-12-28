@@ -18,6 +18,8 @@ budget = int(sys.argv[3]) if len(sys.argv) > 3 else 400_000_000
 uc = Uc(UC_ARCH_PPC, UC_MODE_32 | UC_MODE_BIG_ENDIAN)
 uc.mem_map(0x80000000, 0x01800000)
 uc.mem_map(0x90000000, 0x04000000)
+if os.environ.get("BIGMEM"):                 # measuring run: 256 MB extra, runtime adds it to MEM2
+    uc.mem_map(0x94000000, 0x20000000)
 uc.mem_map(0xCC000000, 0x00010000)
 uc.mem_map(0xCD000000, 0x00010000)
 uc.mem_map(0xCD800000, 0x00010000)
@@ -27,6 +29,7 @@ for s in elf.iter_sections():
     if s["sh_flags"] & 2 and s["sh_type"] != "SHT_NOBITS" and s["sh_size"]:
         uc.mem_write(s["sh_addr"], s.data())
 uc.mem_write(0x80003F00, struct.pack(">I", 0x53494D55))
+if os.environ.get("BIGMEM"): uc.mem_write(0x80003F04, struct.pack(">I", 0x4249474D))
 uc.reg_write(UC_PPC_REG_1, syms["__stack_top"] - 64)
 uc.reg_write(UC_PPC_REG_MSR, uc.reg_read(UC_PPC_REG_MSR) | 0x2000)
 lines = []
@@ -42,7 +45,11 @@ uc.hook_add(UC_HOOK_MEM_WRITE, on_log, begin=0x80003EF0, end=0x80003EF3)
 
 # file requests from the runtime's sim backend (wii/loader/fs.c): served from the dump
 DUMP = os.environ.get("WIIU_DUMP", "/home/claude/dump/mlc01")
+OVERLAY = os.environ.get("WIIU_SD", os.path.join(os.path.dirname(__file__), "..", "build", "sd"))
 def host_path(p):
+    o = os.path.join(OVERLAY, p.strip("/"))       # converted files (packshrink output) win
+    if os.path.isfile(o):
+        return o
     for pre, rep in (("wiiu/menu/content", DUMP + "/sys/title/00050010/10040200/content"),
                      ("wiiu/menu/code", DUMP + "/sys/title/00050010/10040200/code"),
                      ("wiiu/menu/meta", DUMP + "/sys/title/00050010/10040200/meta"),
@@ -81,11 +88,29 @@ def on_file(u, access, addr, size, value, ud):
     u.mem_write(0x80003C00 + 16 + 240, struct.pack(">iII", res, sz, isdir))
 uc.hook_add(UC_HOOK_MEM_WRITE, on_file, begin=0x80003EF8, end=0x80003EFB)
 ps = PairedSingles(uc)
+for wa in [int(x, 16) for x in os.environ.get("WATCH", "").split(",") if x]:
+    def _w(u, access, addr, size, value, ud):
+        print(f"WATCH write {addr:#x} size {size} value {value:#x} pc={u.reg_read(UC_PPC_REG_PC):#x} lr={u.reg_read(UC_PPC_REG_LR):#x}", flush=True)
+    uc.hook_add(UC_HOOK_MEM_WRITE, _w, begin=wa, end=wa + 3)
 from unicorn import UC_HOOK_CODE
 for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
     def _bp(u, a, s, d):
         regs = [u.reg_read(UC_PPC_REG_0 + i) for i in range(3, 9)]
-        print(f"BP {a:#x}: " + " ".join(f"r{i+3}={v:#x}" for i, v in enumerate(regs)), flush=True)
+        print(f"BP {a:#x}: " + " ".join(f"r{i+3}={v:#x}" for i, v in enumerate(regs)) + " | " +
+              " ".join(f"r{i}={u.reg_read(UC_PPC_REG_0 + i):#x}" for i in range(24, 32)) +
+              f" lr={u.reg_read(UC_PPC_REG_LR):#x}", flush=True)
+        for expr in os.environ.get("BPDUMP", "").split(","):
+            if not expr: continue
+            # e.g. r3+4@ : read word at r3+4 and dump there ;  r3 : dump at r3
+            deref = expr.endswith("@"); e = expr.rstrip("@")
+            reg, _, off = e.partition("+")
+            ad = u.reg_read(UC_PPC_REG_0 + int(reg[1:])) + (int(off, 0) if off else 0)
+            try:
+                if deref: ad = struct.unpack(">I", u.mem_read(ad, 4))[0]
+                raw = bytes(u.mem_read(ad, 128))
+                print(f"   [{expr}={ad:#x}]: " + " ".join(f"{w:08x}" for w in struct.unpack(">32I", raw)))
+            except Exception as ex:
+                print("   dump failed", expr, ex)
         r4 = regs[1]
         if 0x80000000 <= r4 < 0x94000000:
             words = struct.unpack(">16I", u.mem_read(r4, 64))
@@ -114,5 +139,17 @@ while True:
         lr = uc.reg_read(UC_PPC_REG_LR)
         ins = struct.unpack(">I", uc.mem_read(pc, 4))[0] if 0x80000000 <= pc < 0x81800000 else 0
         print(f"!! {e} pc={pc:#x} ins={ins:08x} lr={lr:#x} r3={uc.reg_read(UC_PPC_REG_3):#x} r1={uc.reg_read(UC_PPC_REG_1):#x}")
+        print("   " + " ".join(f"r{i}={uc.reg_read(UC_PPC_REG_0 + i):#x}" for i in range(32)))
+        sp = uc.reg_read(UC_PPC_REG_1)            # stack back chain
+        chain = []
+        for _ in range(16):
+            try:
+                nsp, lr2 = struct.unpack(">II", uc.mem_read(sp, 8))
+                lr2 = struct.unpack(">I", uc.mem_read(nsp + 4, 4))[0] if nsp else 0
+            except Exception:
+                break
+            if not nsp: break
+            chain.append(f"{lr2:#x}"); sp = nsp
+        print("   bt " + " ".join(chain))
         break
 print(f"{len(lines)} log lines, {ps.count} paired-single ops")
