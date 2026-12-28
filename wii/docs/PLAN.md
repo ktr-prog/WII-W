@@ -1,0 +1,52 @@
+# Wii U Menu on the Wii (homebrew DOL)
+
+Direct port: the original `men.rpx` (Wii U Menu, EUR 5.5.5) runs natively on the Wii's Broadway CPU.
+Espresso and Broadway share the PowerPC 750 instruction set including paired singles, so the menu
+code is not recompiled. What changes is everything around it.
+
+## Targets
+
+- Output: 640×480 progressive (480p), Wiimote as GamePad.
+- Only the Wii U Menu itself. Network, account, Miiverse, eShop, Friends and other `nn_*` buttons
+  look and react like the original but do nothing when pressed.
+- Miis: default Miis first, then the Miis from the Wii's Mii Channel data on NAND
+  (`/shared2/menu/FaceLib/RFL_DB.dat`), like other Mii-supported Wii games.
+- App drawer: installed Wii channels from the Wii NAND, names only for now (icons later).
+- Launched as a homebrew DOL (fastest start, most memory).
+
+## Measurements (men.rpx)
+
+| Part | Size |
+|---|---|
+| Code (.text) | 6.72 MB |
+| Data (.rodata/.data/.bss) | 1.54 MB |
+| Converted image (MEM1 @ 0x80400000) | 8.24 MB |
+| Relocations applied | 175,611 (ADDR32, ADDR16_LO/HI/HA, REL24) |
+| Imported functions / data objects | 1067 / 8, from 34 system libraries |
+| Menu content (layouts, textures, sounds) | 79 MB on disk, converted per screen |
+| `cos.xml` limits | max_size 1 GB, max_codesize 35 MB |
+
+## Architecture
+
+1. `wii/tools/rpx2wii.py`: unpacks, places and relocates the RPX ahead of time. Each imported
+   function becomes an 8-byte stub `li r11,<id> ; b <trampoline>`; data imports get 64-byte slots.
+2. Wii runtime (`wii/loader/`): DOL with the converted image linked at its run address, the HLE
+   dispatcher behind the trampoline and the replacement system libraries:
+   - coreinit: memory/heaps, threads (3 Wii U cores → 1 Wii core), mutexes, time, files from the
+     converted asset package.
+   - gx2 → Wii GX (TEV); menu shaders mapped to TEV stages.
+   - vpad/padscore → Wiimote; nn_* → offline replies.
+3. Asset converter: Wii U layouts/textures (BC1/BC3, tiled) → Wii formats at 480p.
+
+## Stages
+
+1. Loader + call log: run the menu, log every system call (in progress).
+2. coreinit until the main loop runs; measure real memory use.
+3. gx2 → GX until the first picture.
+4. Wiimote input, assets, remaining screens, Miis, Wii channels in the app drawer.
+
+## Notes
+
+- `wii/tools/trace_imports.py` runs the converted image in a CPU emulator on the PC to list the
+  system calls in order (development aid only).
+- Console files live in `wii/vanilla/` (gitignored while the repository is public).

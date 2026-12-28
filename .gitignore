@@ -21,3 +21,7 @@ __pycache__/
 *.py[cod]
 
 .claude/
+
+# Wii port: local console files and build output
+wii/vanilla/
+wii/build/
