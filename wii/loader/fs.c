@@ -69,6 +69,34 @@ static s32 sim_call(u32 op, const char *path, u32 off, u32 len, u32 dst, u32 *si
 	return SIMREQ->res;
 }
 
+static u32 cafe_language(void);
+/* message archives: only the selected language is loaded in full, the others get a stub
+   (same files, no messages) - saves about 12 MB */
+static const char *lang_dir(u32 l)
+{
+	static const char *n[] = { "JpJapanese", "EuEnglish", "EuFrench", "EuGerman", "EuItalian", "EuSpanish",
+		"ChSimpChinese", "KrKorean", "EuDutch", "EuPortuguese", "EuRussian", "TwTradChinese" };
+	return l < 12 ? n[l] : "EuGerman";
+}
+static void msg_redirect(char *out, int max)
+{
+	const char *pre = "wiiu/menu/content/";
+	int pl = slen(pre), k, e;
+	if (!ci_eq(out, pre, pl) || !ci_eq(out + pl, "Eu", 2)) return;
+	for (e = pl; out[e] && out[e] != '/'; e++) ;
+	if (!ci_eq(out + e, "/Message/AllMessage.szs", 23) || out[e + 23]) return;
+	{
+		const char *want = lang_dir(cafe_language());
+		int wl = slen(want);
+		if (e - pl == wl && ci_eq(out + pl, want, wl)) return;
+	}
+	{
+		const char *stub = "wiiu/menu/content/Common/Message/AllMessageStub.szs";
+		for (k = 0; stub[k] && k < max - 1; k++) out[k] = stub[k];
+		out[k] = 0;
+	}
+}
+
 static int map_path(const char *in, char *out, int max)
 {
 	char full[256];
@@ -96,6 +124,7 @@ static int map_path(const char *in, char *out, int max)
 				p = full + l;
 				while (*p && o < max - 1) out[o++] = *p++;
 				out[o] = 0;
+				msg_redirect(out, max);
 				return 1;
 			}
 		}

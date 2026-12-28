@@ -32,7 +32,7 @@ def choose_format(fmt_name, img):
     if fmt_name in ("L8", "BC4L"):
         return wt.GX_I8, False
     if fmt_name in ("A8", "BC4A"):
-        return wt.GX_IA8, True
+        return wt.GX_I8, True                   # alpha mask: 8-bit intensity read as alpha
     if fmt_name in ("LA8", "BC5"):
         return wt.GX_IA8, False
     if fmt_name == "LA4":
@@ -65,7 +65,7 @@ def shrink_bflim(d):
     img = resize(img, nw, nh)
     gxfmt, white = choose_format(fmt_name, img)
     texels = wt.encode(img, gxfmt, white)
-    data = wt.header(nw, nh, gxfmt, len(texels)) + texels
+    data = wt.header(nw, nh, gxfmt, len(texels), wt.WIIT_ALPHA_MASK if (white and gxfmt == wt.GX_I8) else 0) + texels
     data += b"\0" * ((-len(data)) % 32)
     footer = bytearray(d[-0x28:])
     e = i["endian"]
@@ -77,6 +77,110 @@ def shrink_bflim(d):
     stats["out"] += len(out)
     cache[key] = out
     return out
+
+
+# GX2 surface format -> BFLIM format code understood by gx2tex.decode
+GX2_TO_FLIM = {0x31: 12, 0x431: 21, 0x32: 13, 0x432: 22, 0x33: 14, 0x433: 23, 0x34: 15, 0x234: 15, 0x35: 17,
+               0x235: 17, 0x1a: 9, 0x41a: 20, 0x01: 0, 0x07: 3, 0x08: 5, 0x0b: 8, 0x0a: 7}
+MODEL_MAX = 256
+
+
+def pot_below(v):
+    p = 1
+    while p * 2 <= v:
+        p *= 2
+    return p
+
+
+def fres_texture(raw, do):
+    """-> new WIIT blob for the FTEX at do"""
+    sur = list(struct.unpack(">39I", raw[do + 4:do + 0xa0]))
+    w, h, fmt, tile, swz = sur[1], sur[2], sur[5], sur[12], (sur[13] >> 8) & 7
+    no = do + 0xa8 + struct.unpack(">i", raw[do + 0xa8:do + 0xac])[0]
+    name = raw[no:raw.index(b"\0", no)].decode("latin1")
+    dd = do + 0xb0 + struct.unpack(">i", raw[do + 0xb0:do + 0xb4])[0]
+    data = raw[dd:dd + sur[8]]
+    tiny = name.endswith(("_Nom", "_Spm", "_Nrm", "_Spc")) or (fmt & 0x200)
+    if fmt in GX2_TO_FLIM:
+        img = gx2tex.decode(data, w, h, GX2_TO_FLIM[fmt], tile, swz)
+    else:
+        img = np.full((h, w, 4), 128, np.uint8)
+        print("   unknown GX2 format", hex(fmt), name)
+    if tiny:
+        nw = nh = 4
+    else:
+        nw = min(pot_below(max(1, w // 2)) if w > MODEL_MAX else pot_below(w), MODEL_MAX)
+        nh = min(pot_below(max(1, h // 2)) if h > MODEL_MAX else pot_below(h), MODEL_MAX)
+    img = resize(img, nw, nh)
+    gxfmt, white = choose_format(gx2tex.FLIM_FORMATS[GX2_TO_FLIM.get(fmt, 9)][0], img)
+    texels = wt.encode(img, gxfmt, white)
+    out = wt.header(nw, nh, gxfmt, len(texels), wt.WIIT_ALPHA_MASK if (white and gxfmt == wt.GX_I8) else 0) + texels
+    stats["tex"] += 1
+    stats["in"] += sur[8] + sur[10]
+    stats["out"] += len(out)
+    return out + b"\0" * ((-len(out)) % 64)
+
+
+def shrink_fres(raw):
+    """Replace FTEX data by WIIT blobs and pack the data area again. Everything at or after the first
+    texture is moved: textures, vertex/index buffers and embedded files, with their offsets fixed.
+    Files whose data area holds anything else are left unchanged."""
+    raw = bytearray(raw)
+    rd = lambda o: struct.unpack(">i", raw[o:o + 4])[0]
+    rel = lambda o: o + rd(o) if rd(o) else 0
+    g = rel(0x24)
+    if not g:
+        return bytes(raw)
+    cnt = rd(g + 4)
+    ftex = [rel(g + 8 + 16 * i + 12) for i in range(1, cnt + 1)]
+    blobs = []                                   # (start, end, kind, field offset)
+    for do in ftex:
+        sur = struct.unpack(">39I", raw[do + 4:do + 0xa0])
+        dd, md = rel(do + 0xb0), rel(do + 0xb4)
+        blobs.append((dd, dd + sur[8], "tex", do))
+        if md and sur[10]:
+            blobs.append((md, md + sur[10], "mip", do))
+    start = min(b[0] for b in blobs)
+    for o in range(0, start - 0x18, 4):          # GX2 buffer structs (vertex and index data)
+        w = struct.unpack(">6I", raw[o:o + 0x18])
+        if w[0] == 0 and w[2] == 0 and w[4] == 0 and w[1] and (w[3] & 0xFFFF) == 1:
+            t = o + 0x14 + rd(o + 0x14)
+            if start <= t and t + w[1] <= len(raw):
+                blobs.append((t, t + w[1], "buf", o + 0x14))
+    eg = rel(0x4c)                               # embedded files: {offset, size}
+    if eg:
+        for k in range(1, rd(eg + 4) + 1):
+            do = rel(eg + 8 + 16 * k + 12)
+            t = rel(do)
+            if t >= start:
+                blobs.append((t, t + struct.unpack(">I", raw[do + 4:do + 8])[0], "emb", do))
+    covered = bytearray(len(raw) - start)
+    for a, b, _, _ in blobs:
+        covered[a - start:b - start] = b"\1" * (b - a)
+    stray = sum(1 for i, c in enumerate(covered) if not c and raw[start + i])
+    if stray:
+        print(f"   FRES left unchanged: {stray} bytes of unknown data in the data area")
+        return bytes(raw)
+    out = bytearray(raw[:start])
+    for a, b, kind, fo in sorted(blobs):
+        if kind == "mip":
+            struct.pack_into(">i", out, fo + 0xb4, 0)
+            struct.pack_into(">I", out, fo + 4 + 40, 0)            # mipSize
+            continue
+        al = 64 if kind == "tex" else (0x100 if kind == "buf" else 0x80)
+        out += b"\0" * ((-len(out)) % al)
+        pos = len(out)
+        if kind == "tex":
+            blob = fres_texture(raw, fo)
+            struct.pack_into(">I", out, fo + 4 + 32, len(blob))     # imageSize
+            struct.pack_into(">i", out, fo + 0xb0, pos - (fo + 0xb0))
+        else:
+            blob = bytes(raw[a:b])
+            struct.pack_into(">i", out, fo, pos - fo)
+        out += blob
+    out += b"\0" * ((-len(out)) % 0x100)
+    struct.pack_into(">I", out, 0x0c, len(out))
+    return bytes(out)
 
 
 def process(name, data):
@@ -95,6 +199,11 @@ def process(name, data):
             return data
         raw = s.build()
         return yaz0_compress(raw, align=yalign) if comp else raw
+    if raw[:4] == b"FRES" and raw[4:6] == b"\x03\x00":
+        out = shrink_fres(raw)
+        if len(out) == len(raw) and out == raw:
+            return data
+        return yaz0_compress(out, align=yalign) if comp else out
     if (name or "").endswith(".bflim") and raw[-0x28:-0x24] == b"FLIM":
         out = shrink_bflim(raw)
         return yaz0_compress(out, align=yalign) if comp else out

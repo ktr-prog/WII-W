@@ -206,7 +206,8 @@ static struct thr thr[MAXTHR];
 static struct thr *cur;
 static struct ctx idle_ctx;
 
-static inline u64 tb64(void) { u32 hi, lo, hi2; do { __asm__ volatile("mftbu %0; mftb %1; mftbu %2" : "=r"(hi), "=r"(lo), "=r"(hi2)); } while (hi != hi2); return ((u64)hi << 32) | lo; }
+static u64 tb_skew;          /* harness only: idle time is skipped by moving the clock forward */
+static inline u64 tb64(void) { u32 hi, lo, hi2; do { __asm__ volatile("mftbu %0; mftb %1; mftbu %2" : "=r"(hi), "=r"(lo), "=r"(hi2)); } while (hi != hi2); return (((u64)hi << 32) | lo) + tb_skew; }
 #define TICKS_PER_SEC 60750000u
 
 static struct thr *thr_of(u32 os)
@@ -217,6 +218,11 @@ static struct thr *thr_of(u32 os)
 }
 
 static void run_alarms(void);
+static u32 ax_frame_cb[4];
+static u64 ax_next;
+struct alarm { u32 os; u64 when, period; u32 cb; int on; };
+#define MAXALARM 32
+static struct alarm alarms[MAXALARM];
 
 /* pick the next runnable thread (lowest priority value first, round robin among equals) */
 static void schedule(void)
@@ -240,10 +246,53 @@ static void schedule(void)
 			return;
 		}
 		if (cur && cur->state == T_READY && !cur->suspend) return;
+		if (sim) {                               /* nothing runnable: jump to the next timer */
+			u64 next = ~0ull;
+			for (i = 0; i < MAXTHR; i++) {
+				if ((thr[i].state == T_SLEEP || (thr[i].state == T_WAITING && thr[i].wake)) && thr[i].wake < next) next = thr[i].wake;
+			}
+			for (i = 0; i < MAXALARM; i++) if (alarms[i].on && alarms[i].when < next) next = alarms[i].when;
+			if (ax_frame_cb[0] && ax_next < next) next = ax_next;
+			if (next != ~0ull && next > now) { tb_skew += next - now; continue; }
+		}
+		if (sim) {
+			static u32 idles, dumped;
+			if (++idles == 2000000 && !dumped) {
+				dumped = 1;
+				LOG("!! all threads blocked:");
+				for (i = 0; i < MAXTHR; i++) if (thr[i].state != T_FREE) {
+					logf_("   thread state", 0, 0, (u32)thr[i].state, 2);
+					logf_("     prio", 0, 0, (u32)thr[i].prio, 2);
+					logf_("     waitobj", 0, 0, thr[i].waitobj, 1);
+					logf_("     lr", 0, 0, thr[i].c.lr, 1);
+					logf_("     os", 0, 0, thr[i].os, 1);
+				}
+			}
+		}
 		idle_poll();
 	}
 }
-static void yield_(void) { schedule(); }
+/* Yield: on the Wii U the menu's threads run on three cores, so a thread that spins with
+   OSYieldThread never starves lower-priority ones. Here yield hands over to the next ready
+   thread in turn, whatever its priority. */
+static void yield_(void)
+{
+	int i, start = cur ? (int)(cur - thr) + 1 : 0;
+	u64 now = tb64();
+	run_alarms();
+	for (i = 0; i < MAXTHR - 1; i++) {
+		struct thr *t = &thr[(start + i) % MAXTHR];
+		if (t->state == T_SLEEP && now >= t->wake) t->state = T_READY;
+		if (t->state == T_WAITING && t->wake && now >= t->wake) { t->state = T_READY; t->ret = -1; }
+		if (t != cur && t->state == T_READY && !t->suspend) {
+			struct thr *old = cur;
+			cur = t;
+			ctx_switch(old ? &old->c : &idle_ctx, &t->c);
+			return;
+		}
+	}
+	schedule();
+}
 static void block_on(u32 obj, u64 timeout_ticks)
 {
 	cur->state = T_WAITING;
@@ -290,14 +339,13 @@ void thread_exit_c(s32 ret)
 /* --------------------------------------------------------------------------------------------- */
 /* alarms                                                                                        */
 /* --------------------------------------------------------------------------------------------- */
-struct alarm { u32 os; u64 when, period; u32 cb; int on; };
-#define MAXALARM 32
-static struct alarm alarms[MAXALARM];
 static int in_alarm;
+static void ax_tick(u64 now);
 static void run_alarms(void)
 {
 	int i;
 	u64 now = tb64();
+	ax_tick(now);
 	if (in_alarm) return;
 	in_alarm = 1;
 	for (i = 0; i < MAXALARM; i++) {
@@ -705,7 +753,7 @@ H(OSDynLoad_FindExport)
 }
 
 /* ---- misc stubs that need a non-zero answer ---- */
-H(OSGetSharedData) { UNUSED; return R(0); }
+
 H(ENVGetEnvironmentVariable) { UNUSED; if (a[1] && a[2]) *(char *)a[1] = 0; return R(-1); }
 H(OSIsDebuggerPresent) { UNUSED; return R(0); }
 H(OSGetSystemMode) { UNUSED; return R(0); }
@@ -737,7 +785,7 @@ static const struct hentry table[] = {
 	E(OSInitMessageQueue), E(OSSendMessage), E(OSReceiveMessage), E(OSInitRendezvous), E(OSWaitRendezvous),
 	E(OSCreateAlarm), E(OSSetAlarm), E(OSSetPeriodicAlarm), E(OSCancelAlarm), E(OSSetAlarmUserData), E(OSGetAlarmUserData),
 	E(OSDynLoad_Acquire), E(OSDynLoad_Release), E(OSDynLoad_SetAllocator), E(OSDynLoad_FindExport),
-	E(OSGetSharedData), E(ENVGetEnvironmentVariable), E(OSIsDebuggerPresent), E(OSGetSystemMode), E(OSGetBootPMFlags),
+	E(ENVGetEnvironmentVariable), E(OSIsDebuggerPresent), E(OSGetSystemMode), E(OSGetBootPMFlags),
 	E(_Exit), E(exit), { "__PPCExit", h_exit },
 };
 
@@ -746,6 +794,39 @@ static const struct hentry table[] = {
 #include "gx2.c"
 #include "sys.c"
 #include "inflate.c"
+#include "ax.c"
+
+/* rewrite the conditional branch at 'ad' (bc to T) so that taking it yields first:
+   ad: b stub ; stub: bc same,+8 ; b ad+4 ; bl OSYieldThread ; b T */
+static u32 spin_stubs[4 * 16] __attribute__((aligned(32)));
+static int nspin;
+static u32 dyn_stub_for(const char *name);
+static void spin_patch(u32 ad)
+{
+	u32 ins = *(u32 *)ad, *st, t, ys;
+	if (nspin >= 16) return;
+	if ((ins >> 26) == 18 && !(ins & 3)) {                                     /* plain b T */
+		s32 d = (s32)(ins << 6) >> 6;
+		t = ad + (u32)(d & ~3);
+		st = &spin_stubs[nspin++ * 4];
+		ys = dyn_stub_for("OSYieldThread");
+		st[0] = 0x48000001 | ((ys - (u32)&st[0]) & 0x03FFFFFC);
+		st[1] = 0x48000000 | ((t - (u32)&st[1]) & 0x03FFFFFC);
+		*(u32 *)ad = 0x48000000 | (((u32)st - ad) & 0x03FFFFFC);
+		flush_range((u32)st, 16); icache_range((u32)st, 16);
+		return;
+	}
+	if ((ins >> 26) != 16) return;
+	t = ad + (u32)(s32)(short)(ins & 0xFFFC);
+	st = &spin_stubs[nspin++ * 4];
+	ys = dyn_stub_for("OSYieldThread");
+	st[0] = (ins & 0xFFFF0000u) | 8;                                           /* bc BO,BI,+8 */
+	st[1] = 0x48000000 | (((ad + 4) - (u32)&st[1]) & 0x03FFFFFC);
+	st[2] = 0x48000001 | ((ys - (u32)&st[2]) & 0x03FFFFFC);                  /* bl yield */
+	st[3] = 0x48000000 | ((t - (u32)&st[3]) & 0x03FFFFFC);
+	*(u32 *)ad = 0x48000000 | (((u32)st - ad) & 0x03FFFFFC);
+	flush_range((u32)st, 16); icache_range((u32)st, 16);
+}
 
 static hle_fn find_in(const struct hentry *t, u32 n, const char *name)
 {
@@ -761,6 +842,7 @@ static hle_fn find_handler(const char *name)
 	if (!f) f = FIND(gx2_table);
 	if (!f) f = FIND(sys_table);
 	if (!f) f = FIND(zlib_table);
+	if (!f) f = FIND(ax_table);
 	return f;
 }
 
@@ -844,6 +926,7 @@ int rt_main(void)
 		for (k = 0; !handler[i] && k < sizeof gx2_table / sizeof gx2_table[0]; k++) if (!scmp(gx2_table[k].name, imp_name(i))) { handler[i] = gx2_table[k].fn; break; }
 		for (k = 0; !handler[i] && k < sizeof sys_table / sizeof sys_table[0]; k++) if (!scmp(sys_table[k].name, imp_name(i))) { handler[i] = sys_table[k].fn; break; }
 		for (k = 0; !handler[i] && k < sizeof zlib_table / sizeof zlib_table[0]; k++) if (!scmp(zlib_table[k].name, imp_name(i))) { handler[i] = zlib_table[k].fn; break; }
+		for (k = 0; !handler[i] && k < sizeof ax_table / sizeof ax_table[0]; k++) if (!scmp(ax_table[k].name, imp_name(i))) { handler[i] = ax_table[k].fn; break; }
 	}
 	for (i = 0; i < H->nd; i++) {
 		u32 *slot = (u32 *)dimp_addr(i);
@@ -867,7 +950,7 @@ int rt_main(void)
 			{ "GroupSys", 0x00500000 }, { "GroupGfx", 0x00600000 }, { "GroupRes", 0x01700000 },
 			{ "GroupSnd", 0x00100000 }, { "GroupScene", 0x00800000 }, { "GroupMii", 0x00200000 },
 		};
-		static const u32 big[6] = { 0x2000000, 0x6000000, 0x6000000, 0x1000000, 0x4000000, 0x1000000 };
+		static const u32 big[6] = { 0x3600000, 0x6000000, 0x6000000, 0x4000000, 0x4000000, 0x1000000 };
 		u32 *tab = 0, ad;
 		for (ad = H->base; ad < H->base + H->size - 48 && !tab; ad += 4) {
 			u32 *w = (u32 *)ad;
@@ -893,6 +976,24 @@ int rt_main(void)
 			}
 		}
 		LOG(n ? "texture allocator resized (64 MB -> 7 MB)" : "!! texture allocator pattern not found");
+	}
+	/* Spin-waits written for three cores: a thread polls flags that other cores' threads clear.
+	   With one core they must yield, so the polling branch goes through OSYieldThread. */
+	{
+		static const struct { u32 tail[3]; } spins[] = {
+			{ { 0x80060094, 0x2c000000, 0x4082ffcc } },     /* sead worker wait: lwz r0,0x94(r6); cmpwi; bne */
+			{ { 0x80060094, 0x2c000000, 0x4082ffb0 } },
+			/* sead job queue: wait until the per-core done counters reach the job count */
+			{ { 0x7c191840, 0x40800034, 0x48000028 } },     /* cmplw r25,r3; bge done; b again */
+		};
+		u32 ad, n = 0;
+		unsigned k2;
+		for (ad = H->base; ad < H->base + H->size - 12; ad += 4) {
+			u32 *w = (u32 *)ad;
+			for (k2 = 0; k2 < sizeof spins / sizeof spins[0]; k2++)
+				if (w[0] == spins[k2].tail[0] && w[1] == spins[k2].tail[1] && w[2] == spins[k2].tail[2]) { spin_patch(ad + 8); n++; }
+		}
+		logf_("spin-wait loops patched to yield:", 0, 0, n, 2);
 	}
 	flush_range(H->base, H->size);
 	icache_range(H->base, H->size);

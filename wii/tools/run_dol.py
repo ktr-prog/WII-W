@@ -95,10 +95,23 @@ for wa in [int(x, 16) for x in os.environ.get("WATCH", "").split(",") if x]:
 from unicorn import UC_HOOK_CODE
 for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
     def _bp(u, a, s, d):
+        cond = os.environ.get("BPIF")              # e.g. r3=0x96222360
+        if cond:
+            r, _, v = cond.partition("=")
+            if u.reg_read(UC_PPC_REG_0 + int(r[1:])) != int(v, 0): return
         regs = [u.reg_read(UC_PPC_REG_0 + i) for i in range(3, 9)]
         print(f"BP {a:#x}: " + " ".join(f"r{i+3}={v:#x}" for i, v in enumerate(regs)) + " | " +
               " ".join(f"r{i}={u.reg_read(UC_PPC_REG_0 + i):#x}" for i in range(24, 32)) +
               f" lr={u.reg_read(UC_PPC_REG_LR):#x}", flush=True)
+        if os.environ.get("BPBT"):
+            sp = u.reg_read(UC_PPC_REG_1); ch = []
+            for _ in range(int(os.environ["BPBT"])):
+                try:
+                    nsp = struct.unpack(">I", u.mem_read(sp, 4))[0]
+                    if not nsp: break
+                    ch.append(f"{struct.unpack('>I', u.mem_read(nsp + 4, 4))[0]:#x}"); sp = nsp
+                except Exception: break
+            print("   bt " + " ".join(ch))
         for expr in os.environ.get("BPDUMP", "").split(","):
             if not expr: continue
             # e.g. r3+4@ : read word at r3+4 and dump there ;  r3 : dump at r3
@@ -119,14 +132,30 @@ for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
                 if 0x80000000 <= w < 0x81800000:
                     sb = bytes(u.mem_read(w, 24))
                     if sb[:1].isalpha(): print("   str:", sb.split(b"\0")[0])
-    uc.hook_add(UC_HOOK_CODE, _bp, begin=bp, end=bp + 4)
+    uc.hook_add(UC_HOOK_CODE, _bp, begin=bp, end=bp)
 pc = syms["rt_main"]
 uc.reg_write(UC_PPC_REG_LR, 0x80003F80)
 executed = 0
+CHUNK = 20_000_000
+prof = {}
+import time as _t
+t_start = _t.time()
 while True:
     try:
-        uc.emu_start(pc, 0x80003F80, count=budget)
-        break
+        uc.emu_start(pc, 0x80003F80, count=CHUNK)
+        pc = uc.reg_read(UC_PPC_REG_PC)
+        executed += CHUNK
+        prof[pc & ~0xFF] = prof.get(pc & ~0xFF, 0) + 1
+        if any("OSPanic" in l for l in lines[-20:]) and len(lines) and lines[-1].startswith("  bt"):
+            stuck = globals().get("stuck", 0) + 1; globals()["stuck"] = stuck
+            if stuck > 3: break
+        if len(lines) >= max_lines or executed >= budget or pc == 0x80003F80:
+            break
+        if os.environ.get("PROF") and executed % (CHUNK * 25) == 0:
+            top = sorted(prof.items(), key=lambda kv: -kv[1])[:6]
+            nc = struct.unpack(">I", uc.mem_read(syms["ncalls"], 4))[0] if "ncalls" in syms else 0
+            print(f"   [{executed / 1e9:.1f}G instr, {_t.time() - t_start:.0f}s] hle calls {nc} pc={pc:#x} hot: " + " ".join(f"{a:#x}:{n}" for a, n in top), flush=True)
+        continue
     except UcError as e:
         pc = uc.reg_read(UC_PPC_REG_PC)
         ok = False

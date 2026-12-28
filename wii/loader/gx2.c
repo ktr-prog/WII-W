@@ -91,8 +91,10 @@ static void surface_calc(u32 *s)
 	}
 	s[10] = (total + 0xFF) & ~0xFFu;
 	if (mips > 1) s[16] = 0;
-	/* colour/depth buffers that are never sampled live in the EFB: keep only a token allocation */
-	if ((s[7] & 6) && !(s[7] & 1)) { s[8] = 0x800; s[10] = 0; }
+	/* Colour/depth buffers live in the Wii's EFB; when one is also sampled as a texture, the GX
+	   layer copies the EFB into a texture of its own. Either way the menu's memory for it is
+	   never touched, so it only gets a token allocation. */
+	if (s[7] & 6) { s[8] = 0x800; s[10] = 0; }
 }
 
 /* ---- handlers ---- */
@@ -110,7 +112,19 @@ H(GX2CalcTVSize)
 	return 0;
 }
 H(GX2CalcDRCSize) { UNUSED; if (a[3]) *(u32 *)a[3] = 0x1000; if (a[4]) *(u32 *)a[4] = 0; return 0; }
-H(GX2CalcSurfaceSizeAndAlignment) { UNUSED; surface_calc((u32 *)a[0]); return 0; }
+/* agl::TextureData::initialize (0x80923b28..0x80923d00 in this men.rpx) sets up the dynamic
+   textures that are render targets (screen copies, blur and bloom buffers). Large ones get a
+   token size: the GX layer keeps their contents itself. */
+#define AGL_TEXINIT_START 0x80923b28u
+#define AGL_TEXINIT_END 0x80923d00u
+H(GX2CalcSurfaceSizeAndAlignment)
+{
+	u32 *sf = (u32 *)a[0], lr = stk[-1];
+	UNUSED;
+	surface_calc(sf);
+	if (lr >= AGL_TEXINIT_START && lr < AGL_TEXINIT_END && sf[1] * sf[2] >= 256 * 256) { sf[8] = 0x800; sf[10] = 0; }
+	return 0;
+}
 H(GX2CalcColorBufferAuxInfo) { UNUSED; if (a[1]) *(u32 *)a[1] = 0; if (a[2]) *(u32 *)a[2] = 0x800; return 0; }
 H(GX2CalcDepthBufferHiZInfo) { UNUSED; if (a[1]) *(u32 *)a[1] = 0; if (a[2]) *(u32 *)a[2] = 0x800; return 0; }
 H(GX2CalcFetchShaderSizeEx) { UNUSED; return R(a[0] * 16 + 64); }

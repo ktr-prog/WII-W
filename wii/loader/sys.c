@@ -171,7 +171,53 @@ static u64 save_path(u32 *a, const char *mid)
 H(SAVEGetSharedDataTitlePath) { UNUSED; return save_path(a, "title/"); }
 H(SAVEGetSharedSaveDataPath) { UNUSED; return save_path(a, "save/"); }
 
+/* ---- shared fonts: OSGetSharedData(type, flags, *ptr, *size). Every type gets CafeStd.ttf,
+   the Latin font (the Chinese/Korean/Taiwanese fonts would not fit and are not needed). ---- */
+static u32 font_ptr, font_size;
+H(OSGetSharedData)
+{
+	UNUSED;
+	if (!font_ptr) {
+		s32 h;
+		if (fs_open("/vol/storage_mlc01/sys/title/0005001B/10042400/content/CafeStd.ttf", &h, 0) == FS_OK) {
+			struct fh *fh = fh_of((u32)h);
+			u32 n = fh->f.size;
+			u8 *p = (u8 *)exph_alloc(heap_mem2, n, 0x100);
+			if (p && fs_read(fh, 0, n, p) == (s32)n) { font_ptr = (u32)p; font_size = n; flush_range((u32)p, n); }
+			fh->used = 0;
+		}
+		if (!font_ptr) { LOG("!! shared font CafeStd.ttf missing"); return R(0); }
+		logf_("shared font loaded, bytes", 0, 0, font_size, 2);
+	}
+	if (a[2]) *(u32 *)a[2] = font_ptr;
+	if (a[3]) *(u32 *)a[3] = font_size;
+	return R(1);
+}
+
+/* ---- locked cache (LC*): plain memory here. (Broadway has a locked-cache mode too; using it is a
+   later speed-up.) The menu streams sound/effect data through it with DMA block copies. ---- */
+static u8 lc_mem[0x4000] __attribute__((aligned(64)));
+static u32 lc_used;
+static int lc_dma;
+H(LCHardwareIsAvailable) { UNUSED; return R(1); }
+H(LCIsDMAEnabled) { UNUSED; return R(lc_dma); }
+H(LCEnableDMA) { UNUSED; lc_dma = 1; return R(1); }
+H(LCDisableDMA) { UNUSED; lc_dma = 0; return 0; }
+H(LCGetUnallocated) { UNUSED; return R(sizeof lc_mem - lc_used); }
+H(LCGetAllocatableSize) { UNUSED; return R(sizeof lc_mem - lc_used); }
+H(LCAlloc) { u32 n = (a[0] + 511) & ~511u; UNUSED; if (lc_used + n > sizeof lc_mem) return R(0); lc_used += n; return R((u32)lc_mem + lc_used - n); }
+H(LCDealloc) { UNUSED; lc_used = 0; return 0; }
+H(LCGetDMAQueueLength) { UNUSED; return R(0); }
+H(LCWaitDMAQueue) { UNUSED; return 0; }
+/* (dst, src, blocks of 32 bytes; 0 = 128) */
+H(LCLoadDMABlocks) { u32 n = (a[2] ? a[2] : 128) * 32; UNUSED; mcpy((void *)a[0], (void *)a[1], n); return 0; }
+H(LCStoreDMABlocks) { u32 n = (a[2] ? a[2] : 128) * 32; UNUSED; mcpy((void *)a[0], (void *)a[1], n); return 0; }
+
 static const struct hentry sys_table[] = {
+	E(LCHardwareIsAvailable), E(LCIsDMAEnabled), E(LCEnableDMA), E(LCDisableDMA), E(LCGetUnallocated),
+	E(LCGetAllocatableSize), E(LCAlloc), E(LCDealloc), E(LCGetDMAQueueLength), E(LCWaitDMAQueue),
+	E(LCLoadDMABlocks), E(LCStoreDMABlocks),
+	E(OSGetSharedData),
 	E(SAVEGetSharedDataTitlePath), E(SAVEGetSharedSaveDataPath),
 	E(UCOpen), E(UCClose), E(UCReadSysConfig), E(UCWriteSysConfig), E(UCDeleteSysConfig),
 	E(MCP_Open), E(MCP_Close), E(MCP_GetSysProdSettings),

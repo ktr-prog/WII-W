@@ -27,8 +27,8 @@ def _tiles(arr, tw, th):
     return t.reshape((-1,) + (th * tw,) + rest)
 
 
-def enc_i8(img):
-    l = np.round(img[..., 0] * 0.299 + img[..., 1] * 0.587 + img[..., 2] * 0.114).astype(np.uint8)
+def enc_i8(img, from_alpha=False):
+    l = img[..., 3] if from_alpha else np.round(img[..., 0] * 0.299 + img[..., 1] * 0.587 + img[..., 2] * 0.114).astype(np.uint8)
     return _tiles(_pad(l, 8, 4), 8, 4).tobytes()
 
 
@@ -134,9 +134,15 @@ ENC = {GX_I8: enc_i8, GX_IA4: enc_ia4, GX_RGB565: enc_rgb565, GX_RGB5A3: enc_rgb
 def encode(img, gxfmt, white_ia=False):
     if gxfmt == GX_IA8:
         return enc_ia8(img, white_ia)
+    if gxfmt == GX_I8 and white_ia:
+        return enc_i8(img, from_alpha=True)
     return ENC[gxfmt](img)
 
 
-def header(w, h, gxfmt, size):
-    """32-byte header the runtime recognizes in place of the Wii U texel data."""
-    return b"WIIT" + struct.pack(">HHBBHI", w, h, gxfmt, 0, 0, size) + bytes(16)
+WIIT_ALPHA_MASK = 1      # I8 texture holds alpha only; colour is white (Wii U A8 / BC4 alpha formats)
+
+
+def header(w, h, gxfmt, size, flags=0):
+    """32-byte header the runtime recognizes in place of the Wii U texel data:
+    'WIIT', u16 width, u16 height, u8 GX format, u8 flags, u16 pad, u32 texel bytes, 16 pad."""
+    return b"WIIT" + struct.pack(">HHBBHI", w, h, gxfmt, flags, 0, size) + bytes(16)
