@@ -506,7 +506,7 @@ H(MEMAllocFromExpHeapEx) { UNUSED; return heap_alloc_any(a[0], a[1], (s32)a[2]);
 H(MEMFreeToExpHeap) { UNUSED; exph_free((struct exph *)a[0], (void *)a[1]); return 0; }
 /* sead makes its root heap from all of MEM2; the menu also allocates from MEM2 directly (the error
    viewer's buffers, ...), so keep some back on real memory */
-#define MEM2_DIRECT_RESERVE 0x00240000u
+#define MEM2_DIRECT_RESERVE 0x00140000u
 H(MEMGetAllocatableSizeForExpHeapEx)
 {
 	u32 n = exph_free_total((struct exph *)a[0], 1);
@@ -919,8 +919,7 @@ static void lyt_text_cap(void)
 static u32 group_stub[2] __attribute__((aligned(32)));
 /* group heaps placed in MEM1, matched by their (unique) sizes in the group table */
 static struct { u32 size, addr, done; } mem1_groups[] = {
-	{ 0x005C0000, 0x80CC0000, 0 },      /* GroupScene */
-	{ 0x001FF000, 0x81280000, 0 },      /* GroupMii (ends at the MEM1 frame heap) */
+	{ 0x007C0000, 0x80CC0000, 0 },      /* GroupScene (ends at the MEM1 frame heap) */
 };
 /* other sead heaps the menu creates with fixed sizes (return address of the create call -> size
    on real memory); measured in the harness */
@@ -1081,8 +1080,8 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00900000 }, { "GroupGfx", 0x01180000 }, { "GroupRes", 0x00f00000 },
-			{ "GroupSnd", 0x00280000 }, { "GroupScene", 0x005C0000 }, { "GroupMii", 0x001FF000 },
+			{ "GroupSys", 0x00900000 }, { "GroupGfx", 0x01080000 }, { "GroupRes", 0x00f00000 },
+			{ "GroupSnd", 0x00280000 }, { "GroupScene", 0x007C0000 }, { "GroupMii", 0x00200000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
@@ -1152,7 +1151,7 @@ int rt_main(void)
 			{ 0x808dbd5c, 0x3c600005, 0x3c600002 },     /* gsys work buffers (x4): 320 KB -> 128 KB */
 			{ 0x808d3928, 0x7ce83030, 0x39000020 },     /* gsys contexts 128 -> 32 (22 KB each) */
 			{ 0x808d393c, 0x7d684830, 0x39000020 },     /* ... 512 KB -> 128 KB: 1.6 MB -> 0.4 MB each */
-			{ 0x808ea3d8, 0x801c02ac, 0x3c000030 },     /* agl work heap: 8 MB -> 3 MB (2.25 MB used) */
+			{ 0x808ea3d8, 0x801c02ac, 0x3c000028 },     /* agl work heap: 8 MB -> 2.5 MB (2.25 MB used) */
 			/* drmapp's 8 MB heap is used by the menu itself for other things: left alone */
 		};
 		unsigned q, n = 0;
