@@ -1075,7 +1075,7 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00a00000 }, { "GroupGfx", 0x01180000 }, { "GroupRes", 0x00f00000 },
+			{ "GroupSys", 0x00980000 }, { "GroupGfx", 0x01180000 }, { "GroupRes", 0x00f00000 },
 			{ "GroupSnd", 0x00180000 }, { "GroupScene", 0x007C0000 }, { "GroupMii", 0x00100000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
@@ -1132,7 +1132,7 @@ int rt_main(void)
 			{ 0x808d3944, 0x3c000008, 0x3c000002 },
 			{ 0x808d3844, 0x7c0a3830, 0x39400100 },     /* (the counts are rounded to powers of two first) */
 			{ 0x808d38dc, 0x7c065830, 0x38c00400 },
-			{ 0x80465ca0, 0x39600800, 0x39600400 },     /* font glyph cache 2048x2048 -> 1024x1024 (4 MB -> 1 MB) */
+			{ 0x80465ca0, 0x39600800, 0x39600200 },     /* font glyph cache 2048x2048 -> 512x512 (4 MB -> 256 KB) */
 			{ 0x80465cd0, 0x3908f000, 0x39004000 },     /* font work: 12 x 60 KB -> 12 x 16 KB per font (x3) */
 			{ 0x8057b16c, 0x4bf9c495, 0x38600000 },     /* Miiverse (Olive) data: not created (39 MB) ... */
 			{ 0x8057b174, 0x4bf9c5b1, 0x60000000 },     /* ... nor started */
