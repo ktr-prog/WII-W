@@ -96,7 +96,7 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 #define MEM1_BUCKET 0x80C00000u
 #define MEM1_FREE_START 0x80C40000u       /* runtime data in MEM1 */
 #define MEM1_FREE_END 0x80CC0000u        /* (the system font is a Latin subset, 170 KB) */
-#define MEM1_SYSGRP 0x80CC0000u           /* GroupSys */
+#define MEM1_SYSGRP 0x80CC0000u           /* GroupScene (matched by its size) */
 #define MEM1_SYSGRP_SIZE 0x007C0000u
 #define MEM1_FRM_START 0x81480000u        /* MEM1 base heap (frame heap) */
 #define MEM1_FRM_END 0x81700000u
@@ -506,7 +506,7 @@ H(MEMAllocFromExpHeapEx) { UNUSED; return heap_alloc_any(a[0], a[1], (s32)a[2]);
 H(MEMFreeToExpHeap) { UNUSED; exph_free((struct exph *)a[0], (void *)a[1]); return 0; }
 /* sead makes its root heap from all of MEM2; the menu also allocates from MEM2 directly (the error
    viewer's buffers, ...), so keep some back on real memory */
-#define MEM2_DIRECT_RESERVE 0x00180000u
+#define MEM2_DIRECT_RESERVE 0x00200000u
 H(MEMGetAllocatableSizeForExpHeapEx)
 {
 	u32 n = exph_free_total((struct exph *)a[0], 1);
@@ -951,8 +951,13 @@ static u64 group_create(u32 *a, u32 lr)
 		}
 	if (!sysgrp_done && a[0] == MEM1_SYSGRP_SIZE) {
 		sysgrp_done = 1;
-		LOG("GroupSys heap placed in MEM1");
-		return R(call_menu(0x808489dc, MEM1_SYSGRP, a[0], a[1], a[4], 0, 0));
+		u32 h = call_menu(0x808489dc, MEM1_SYSGRP, a[0], a[1], a[4], 0, 0);
+		/* sead finds the heap of a pointer through its root and independent heap lists
+		   (count, capacity, array at 0x80bb33c8): add it there, it is not under the root */
+		u32 *ind = (u32 *)0x80bb33c8;
+		if (h && ind[0] < ind[1] && ind[2]) { ((u32 *)ind[2])[ind[0]] = h; ind[0]++; LOG("GroupScene heap placed in MEM1"); }
+		else LOG("!! GroupScene heap in MEM1 not registered");
+		return R(h);
 	}
 	return R(call_menu(0x80848850, a[0], a[1], a[2], a[3], a[4], 0));
 }
@@ -1070,8 +1075,8 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x007C0000 }, { "GroupGfx", 0x01180000 }, { "GroupRes", 0x01680000 },
-			{ "GroupSnd", 0x00100000 }, { "GroupScene", 0x00300000 }, { "GroupMii", 0x00100000 },
+			{ "GroupSys", 0x00a00000 }, { "GroupGfx", 0x01180000 }, { "GroupRes", 0x00f00000 },
+			{ "GroupSnd", 0x00180000 }, { "GroupScene", 0x007C0000 }, { "GroupMii", 0x00100000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
@@ -1128,6 +1133,7 @@ int rt_main(void)
 			{ 0x808d3844, 0x7c0a3830, 0x39400100 },     /* (the counts are rounded to powers of two first) */
 			{ 0x808d38dc, 0x7c065830, 0x38c00400 },
 			{ 0x80465ca0, 0x39600800, 0x39600400 },     /* font glyph cache 2048x2048 -> 1024x1024 (4 MB -> 1 MB) */
+			{ 0x80465cd0, 0x3908f000, 0x39004000 },     /* font work: 12 x 60 KB -> 12 x 16 KB per font (x3) */
 			{ 0x8057b16c, 0x4bf9c495, 0x38600000 },     /* Miiverse (Olive) data: not created (39 MB) ... */
 			{ 0x8057b174, 0x4bf9c5b1, 0x60000000 },     /* ... nor started */
 			{ 0x808dbd5c, 0x3c600005, 0x3c600002 },     /* gsys work buffers (x4): 320 KB -> 128 KB */
