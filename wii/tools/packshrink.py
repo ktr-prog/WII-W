@@ -52,7 +52,11 @@ def choose_format(fmt_name, img):
     if fmt_name in ("BC1", "BC1_SRGB") and binary_alpha:
         return wt.GX_CMPR, False
     if fmt_name in ("RGBA8", "RGBA8_SRGB", "RGB8"):
-        return wt.GX_RGBA8, False
+        # 32-bit textures cost too much of the Wii's memory: 4-bit CMPR where alpha allows,
+        # else 16-bit RGB5A3
+        if (opaque or binary_alpha) and img.shape[0] >= 8 and img.shape[1] >= 8:
+            return wt.GX_CMPR, False
+        return wt.GX_RGB5A3, False
     return wt.GX_RGB5A3, False
 
 
