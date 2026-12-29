@@ -963,6 +963,32 @@ static void nim_shrink(void)
 	logf_("download manager slots and tasks 64 -> 2, compares:", 0, 0, n, 2);
 }
 
+/* Title capacity: the menu keeps lists and per-title objects for 360 titles (several MB of the
+   scene). The Wii shows a few dozen (system apps, Wii channels): 64. The title list classes
+   (0x80564000-0x80574000) and the boot texture class (0x80617000-0x80619000) compare and count
+   with 360; the list sizes (360 x 0x86c) and the boot texture array (360 x 0x50) shrink with it. */
+#define TITLE_MAX 64
+static void title_shrink(void)
+{
+	u32 a, n = 0, list = TITLE_MAX * 0x86c;
+	s32 hi = (s32)((list + 0x8000) >> 16), lo = (s32)list - (hi << 16);
+	static const u32 ranges[][2] = { { 0x80564000, 0x80574000 }, { 0x80617000, 0x80619000 } };
+	u32 r;
+	if (*(u32 *)0x8057115c != 0x3c60000c || *(u32 *)0x804d5184 != 0x3c60000c) { LOG("!! title list pattern not found"); return; }
+	for (r = 0; r < 2; r++)
+		for (a = ranges[r][0]; a < ranges[r][1]; a += 4) {
+			u32 w = *(u32 *)a, op = w >> 26, ra = (w >> 16) & 31;
+			if ((w & 0xFFFF) == 0x168 && ((op == 14 && ra == 0) || op == 10 || op == 11)) { *(u32 *)a = (w & 0xFFFF0000) | TITLE_MAX; n++; }
+		}
+	patch_lo(0x8057115c, 0x3c60000c, hi); patch_lo(0x80571160, 0x3863d740, lo);
+	patch_lo(0x804d5184, 0x3c60000c, hi); patch_lo(0x804d518c, 0x3863d740, lo);
+	patch_lo(0x806177ac, 0x38607080, TITLE_MAX * 0x50);
+	flush_range(0x80564000, 0x10000); icache_range(0x80564000, 0x10000);
+	flush_range(0x804d5000, 0x400); icache_range(0x804d5000, 0x400);
+	flush_range(0x80617000, 0x2000); icache_range(0x80617000, 0x2000);
+	logf_("title capacity 360 -> 64, constants:", 0, 0, n, 2);
+}
+
 /* The menu creates its six group heaps from the sead root heap (all of MEM2). GroupSys goes to
    MEM1 instead (sead::ExpHeap::create(address, size, name, opt)), so MEM2 holds the other five. */
 #define GROUP_STUB_ID 0x7F00
@@ -991,6 +1017,7 @@ static const struct { u32 lr, min, div; } heap_fit[] = {
 	{ 0x8061d080, 0x10000, 0 },     /* 2 MB */
 	{ 0x80617664, 0x10000, 0 },     /* 1.65 MB */
 	{ 0x80575d90, 0x20000, 0 },     /* 1 MB x5 */
+	{ 0x80477644, 0x10000, 0 },     /* MiiWorkHeap 0.42 MB, unused */
 };
 static u64 group_create(u32 *a, u32 lr)
 {
@@ -1238,6 +1265,7 @@ int rt_main(void)
 	olive_guard();
 	pool_shrink();
 	nim_shrink();
+	/* title_shrink(); -- the 0xbd740-byte title list is copied by value in many places (0x805f7xxx, 0x806885xx, 0x804d58xx): not yet */
 	lyt_text_cap();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */
 	if (!bigmem && *(u32 *)0x8044966c == (0x48000001 | ((0x80848850 - 0x8044966c) & 0x03FFFFFC))) {
