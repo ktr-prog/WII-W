@@ -29,3 +29,13 @@ Largest resource files: agl_technique.sharcfb (7.0 MB), gsys_system.sharcfb (4.2
 2. Replace bootSound.btsnd (1.7 MB) with a short silent one.
 3. Find what 0x808616b8, 0x8066bab8 and 0x804e3004 allocate.
 4. Retry the real memory layout (no BIGMEM) and fix failures one by one.
+
+## Real memory, status (Dec 29, evening)
+- Real-memory harness run (NORENDER=1, no BIGMEM) reaches the first frame.
+- Current blocker: MenNimMgr (title download manager, global 0x80b65c00), one 4.86 MB object
+  (0x4a3008, new at 0x8066ba78 / 0x8066b610). Required (asserts at 0x80641518, ~45 uses).
+- Its layout after start-up (harness dump, SAVEEND): 64 entries of 0x12000 bytes from +0x13000;
+  only the first 4 KB of each entry is touched, the other 68 KB (download buffers) stay zero.
+- Options: shrink the entry stride/count in the class code (stride built with lis 1 + 0x2000
+  around 0x8066a7e8..0x8066ecd0), or alias the unused buffer pages with the MMU (page table:
+  64 header pages + one shared page for all buffers) and place the object in that virtual range.

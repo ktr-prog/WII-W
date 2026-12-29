@@ -266,6 +266,9 @@ while True:
         print("   bt " + " ".join(chain))
         break
 print(f"{len(lines)} log lines, {ps.count} paired-single ops")
+if os.environ.get("SAVEEND"):
+    ad, ln = [int(x, 16) for x in os.environ["SAVEEND"].split(",")]
+    open("/tmp/endmem.bin", "wb").write(bytes(uc.mem_read(ad, ln))); print(f"saved {ln:#x} bytes at {ad:#x} to /tmp/endmem.bin")
 if heaps:
     heap_scan()
     rows = sorted(heaps.items(), key=lambda kv: -kv[1][0])
