@@ -933,7 +933,7 @@ static void pool_shrink(void)
 /* MenNimMgr (title downloads) is one object of 4.8 MB: a 0x21200-byte head, 64 download slots of
    0x12078 bytes, a counter behind them. Nothing downloads here, 4 slots are kept: slot count
    compares (0x40) in its class, the counter's offset and the object size change. */
-#define NIM_SLOTS 4
+#define NIM_SLOTS 2
 static void patch_lo(u32 a, u32 old, s32 v)
 {
 	if (*(u32 *)a == old) *(u32 *)a = (old & 0xFFFF0000) | ((u32)v & 0xFFFF);
@@ -950,13 +950,17 @@ static void nim_shrink(void)
 		u32 w = *(u32 *)a, op = w >> 26;
 		if ((op == 10 || op == 11) && (w & 0xFFFF) == 0x40) { *(u32 *)a = (w & 0xFFFF0000) | NIM_SLOTS; n++; }
 	}
+	patch_lo(0x8066b4ec, 0x38800040, NIM_SLOTS);         /* the slot table's constructor: slot count ... */
+	patch_lo(0x8066b4a4, 0x3fc00048, thi);               /* ... and its size (= offset of its counter) */
+	patch_lo(0x8066b4ac, 0x3bde1e00, tlo);
+	patch_lo(0x8066b1e8, 0x38800040, NIM_SLOTS);         /* each slot's task objects (64 KB buffer each) */
 	patch_lo(0x8066aa74, 0x3ce60048, thi); patch_lo(0x8066aa78, 0x92a71e00, tlo);
 	patch_lo(0x8066cc24, 0x3e5e0048, thi); patch_lo(0x8066cc2c, 0x84121e00, tlo);
 	patch_lo(0x8066aad8, 0x3d9d004a, ehi); patch_lo(0x8066aae4, 0x93cc3000, elo);
 	patch_lo(0x8066baa8, 0x3c60004a, shi); patch_lo(0x8066bab0, 0x38633008, slo);
 	patch_lo(0x8066b628, 0x3c60004a, shi); patch_lo(0x8066b62c, 0x38633008, slo);
 	flush_range(0x8066a600, 0x1600); icache_range(0x8066a600, 0x1600);
-	logf_("download manager slots 64 -> 4, compares:", 0, 0, n, 2);
+	logf_("download manager slots and tasks 64 -> 2, compares:", 0, 0, n, 2);
 }
 
 /* The menu creates its six group heaps from the sead root heap (all of MEM2). GroupSys goes to
@@ -983,8 +987,8 @@ static const struct { u32 lr, min, div; } heap_fit[] = {
 	{ 0x8057b3bc, 0x40000, 0 },     /* 5 MB */
 	{ 0x8057b480, 0x40000, 0 },     /* 5 MB */
 	{ 0x80617620, 0x10000, 0 },     /* 3.5 MB */
-	{ 0x8061d048, 0x40000, 0 },     /* 3 MB */
-	{ 0x8061d080, 0x40000, 0 },     /* 2 MB */
+	{ 0x8061d048, 0x10000, 0 },     /* 3 MB */
+	{ 0x8061d080, 0x10000, 0 },     /* 2 MB */
 	{ 0x80617664, 0x10000, 0 },     /* 1.65 MB */
 	{ 0x80575d90, 0x20000, 0 },     /* 1 MB x5 */
 };
