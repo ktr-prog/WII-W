@@ -194,6 +194,14 @@ def heap_scan():
             if v[2] is None or free < v[2]: v[2] = free
         except Exception:
             pass
+    heap_write()
+def heap_write():
+    rows = sorted(heaps.items(), key=lambda kv: -kv[1][0])
+    with open("/tmp/heapstat.txt", "w") as f:
+        for h, (size, lr, mf) in rows:
+            sz = struct.unpack(">I", uc.mem_read(h + 0x1c, 4))[0]
+            used = sz - (mf if mf is not None else sz)
+            f.write(f"{h:#x} lr {lr:#x} size {sz / 1048576:8.2f} MB peak used {used / 1048576:8.2f} MB\n")
 
 pc = syms["rt_main"]
 uc.reg_write(UC_PPC_REG_LR, 0x80003F80)

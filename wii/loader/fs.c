@@ -43,7 +43,7 @@ static int ramf_reserve(struct ramf *r, u32 need)
 	u32 cap;
 	if (need <= r->cap) return 1;
 	cap = need < 0x1000 ? 0x1000 : need + need / 2;
-	n = (u8 *)exph_alloc(heap_mem2, cap, 32);
+	n = (u8 *)exph_alloc(heap_rt, cap, 32);
 	if (!n) return 0;
 	if (r->data) { mcpy(n, r->data, r->size); exph_free(heap_mem2, r->data); }
 	r->data = n; r->cap = cap;

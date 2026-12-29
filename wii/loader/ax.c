@@ -137,7 +137,7 @@ static void ax_tick(u64 now)
 	if (!sim && ax_dma_on && ax_wr_blk == ax_play_blk) return;
 	ax_mix_frame(&ax_out[ax_wr_blk][ax_wr_pos * 2]);
 	if (sim) {
-		if (!ax_cap) { ax_cap_len = AX_RATE * 2 * 12; ax_cap = (s16 *)exph_alloc(heap_mem2, ax_cap_len * 2, 32); }
+		if (!ax_cap) { ax_cap_len = AX_RATE * 2 * 12; ax_cap = (s16 *)exph_alloc(heap_rt, ax_cap_len * 2, 32); }
 		if (ax_cap && ax_cap_pos + AX_FRAME * 2 <= ax_cap_len) {
 			mcpy(ax_cap + ax_cap_pos, &ax_out[ax_wr_blk][ax_wr_pos * 2], AX_FRAME * 4);
 			ax_cap_pos += AX_FRAME * 2;

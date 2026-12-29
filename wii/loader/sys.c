@@ -182,7 +182,7 @@ H(OSGetSharedData)
 		if (fs_open("/vol/storage_mlc01/sys/title/0005001B/10042400/content/CafeStd.ttf", &h, 0) == FS_OK) {
 			struct fh *fh = fh_of((u32)h);
 			u32 n = fh->f.size;
-			u8 *p = (u8 *)exph_alloc(heap_mem2, n, 0x100);
+			u8 *p = (u8 *)exph_alloc(heap_rt1, n, 0x100);
 			if (p && fs_read(fh, 0, n, p) == (s32)n) { font_ptr = (u32)p; font_size = n; flush_range((u32)p, n); }
 			fh->used = 0;
 		}

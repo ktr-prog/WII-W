@@ -120,7 +120,7 @@ static struct shader *shader_get(u32 data, u32 size)
 	static int alu_used, grp_used;
 	for (k = 0; k < nsh; k++) if (shcache[k]->key == data) return shcache[k];
 	if (!data || !size || nsh >= MAXSH) return 0;
-	sh = (struct shader *)exph_alloc(heap_mem2, sizeof *sh, 32);
+	sh = (struct shader *)exph_alloc(heap_rt, sizeof *sh, 32);
 	if (!sh) return 0;
 	mset(sh, 0, sizeof *sh);
 	sh->key = data;
@@ -611,8 +611,8 @@ static struct tex *tex_get(u32 t)
 	}
 	if (tex_bytes + w * h * 4 > tex_budget) tex_flush_all();
 	e = &texc[ntex];
-	e->px = (u32 *)exph_alloc(heap_mem2, w * h * 4, 32);
-	if (!e->px) { tex_flush_all(); e = &texc[0]; e->px = (u32 *)exph_alloc(heap_mem2, w * h * 4, 32); if (!e->px) return 0; }
+	e->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32);
+	if (!e->px) { tex_flush_all(); e = &texc[0]; e->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32); if (!e->px) return 0; }
 	ntex++;
 	e->key = img; e->w = w; e->h = h; e->fmt = fmt; e->bytes = w * h * 4; tex_bytes += e->bytes;
 	if (*(u32 *)img == 0x57494954) {
@@ -694,8 +694,8 @@ static int target_drawn(u32 cb)
 static void render_init(void)
 {
 	if (rfb) return;
-	rfb = (u32 *)exph_alloc(heap_mem2, FBW * FBH * 4, 32);
-	rzb = (u16 *)exph_alloc(heap_mem2, FBW * FBH * 2, 32);
+	rfb = (u32 *)exph_alloc(heap_rt, FBW * FBH * 4, 32);
+	rzb = (u16 *)exph_alloc(heap_rt, FBW * FBH * 2, 32);
 	if (rfb) mset(rfb, 0, FBW * FBH * 4);
 	if (rzb) mset(rzb, 0xFF, FBW * FBH * 2);
 }

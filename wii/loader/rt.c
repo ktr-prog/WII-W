@@ -87,11 +87,18 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 /* --------------------------------------------------------------------------------------------- */
 /* memory                                                                                        */
 /* --------------------------------------------------------------------------------------------- */
+/* MEM2: the menu's heaps (sead takes all of it), then 3 MB for the runtime itself (renderer, RAM
+   files). MEM1 behind the menu image: foreground bucket, runtime data (system font), the menu's
+   GroupSys heap (placed here by group_create), the MEM1 frame heap, then the XFB. */
 #define MEM2_START 0x90100000u
-#define MEM2_END 0x933C0000u              /* IOS keeps 0x933E0000 and up */
-#define MEM1_FREE_START 0x80C00000u      /* MEM1 behind the menu image: second region of the main heap */
-#define MEM1_FREE_END 0x81300000u
-#define MEM1_FRM_START 0x81300000u       /* MEM1 base heap (frame heap) */
+#define MEM2_END 0x930C0000u
+#define MEM2_RT_END 0x933C0000u           /* IOS keeps 0x933E0000 and up */
+#define MEM1_BUCKET 0x80C00000u
+#define MEM1_FREE_START 0x80C40000u       /* runtime data in MEM1 */
+#define MEM1_FREE_END 0x80EC0000u
+#define MEM1_SYSGRP 0x80EC0000u           /* GroupSys */
+#define MEM1_SYSGRP_SIZE 0x005C0000u
+#define MEM1_FRM_START 0x81480000u        /* MEM1 base heap (frame heap) */
 #define MEM1_FRM_END 0x81700000u
 
 /* expanded heap: first fit, blocks with 16-byte header, kept in a list in address order */
@@ -179,7 +186,7 @@ static void exph_add_region(struct exph *h, u32 start, u32 size)
 struct frmh { u32 magic; u32 start, end, head, tail; u32 pad[3]; };
 #define FRMH_MAGIC 0x46524D48
 
-static struct exph *heap_mem2, *heap_mem1;
+static struct exph *heap_mem2, *heap_mem1, *heap_rt, *heap_rt1;   /* menu MEM2; runtime MEM2 / MEM1 */
 static u32 base_heap[9];
 static u32 frmh_make(u32 start, u32 size);
 
@@ -497,7 +504,16 @@ H(MEMCreateExpHeapEx) { UNUSED; logf_("MEMCreateExpHeapEx size", 0, 0, a[1], 2);
 H(MEMDestroyExpHeap) { UNUSED; ((struct exph *)a[0])->magic = 0; return R(a[0]); }
 H(MEMAllocFromExpHeapEx) { UNUSED; return heap_alloc_any(a[0], a[1], (s32)a[2]); }
 H(MEMFreeToExpHeap) { UNUSED; exph_free((struct exph *)a[0], (void *)a[1]); return 0; }
-H(MEMGetAllocatableSizeForExpHeapEx) { UNUSED; return R(exph_free_total((struct exph *)a[0], 1)); }
+/* sead makes its root heap from all of MEM2; the menu also allocates from MEM2 directly (the error
+   viewer's buffers, ...), so keep some back on real memory */
+#define MEM2_DIRECT_RESERVE 0x00180000u
+H(MEMGetAllocatableSizeForExpHeapEx)
+{
+	u32 n = exph_free_total((struct exph *)a[0], 1);
+	UNUSED;
+	if (!bigmem && (struct exph *)a[0] == heap_mem2) n = n > MEM2_DIRECT_RESERVE ? n - MEM2_DIRECT_RESERVE : 0;
+	return R(n);
+}
 H(MEMGetTotalFreeSizeForExpHeap) { UNUSED; return R(exph_free_total((struct exph *)a[0], 0)); }
 static u32 frmh_make(u32 start, u32 size)
 {
@@ -851,8 +867,24 @@ static hle_fn find_handler(const char *name)
 	return f;
 }
 
+/* The menu creates its six group heaps from the sead root heap (all of MEM2). GroupSys goes to
+   MEM1 instead (sead::ExpHeap::create(address, size, name, opt)), so MEM2 holds the other five. */
+#define GROUP_STUB_ID 0x7F00
+static u32 group_stub[2] __attribute__((aligned(32)));
+static int sysgrp_done;
+static u64 group_create(u32 *a)
+{
+	if (!sysgrp_done && a[0] == MEM1_SYSGRP_SIZE) {
+		sysgrp_done = 1;
+		LOG("GroupSys heap placed in MEM1");
+		return R(call_menu(0x808489dc, MEM1_SYSGRP, a[0], a[1], a[4], 0, 0));
+	}
+	return R(call_menu(0x80848850, a[0], a[1], a[2], a[3], a[4], 0));
+}
+
 u64 hle_dispatch(u32 id, u32 *a, double *f, u32 *stk)
 {
+	if (id == GROUP_STUB_ID) return group_create(a);
 	hle_fn fn = 0;
 	const char *name;
 	ncalls++;
@@ -924,11 +956,12 @@ int rt_main(void)
 		exph_add_region(heap_mem2, MEM2_START, MEM2_END - MEM2_START);
 	} else heap_mem2 = exph_create(MEM2_START, MEM2_END - MEM2_START);
 	heap_mem1 = 0;
-	exph_add_region(heap_mem2, MEM1_FREE_START + 0x200000, MEM1_FREE_END - MEM1_FREE_START - 0x200000);
+	heap_rt = bigmem ? heap_mem2 : exph_create(MEM2_END, MEM2_RT_END - MEM2_END);
+	heap_rt1 = bigmem ? heap_mem2 : exph_create(MEM1_FREE_START, MEM1_FREE_END - MEM1_FREE_START);
 	base_heap[0] = frmh_make(MEM1_FRM_START, MEM1_FRM_END - MEM1_FRM_START);      /* MEM1: frame heap */
 	if (bigmem) base_heap[0] = frmh_make((u32)exph_alloc(heap_mem2, 0x2400000, 64), 0x2400000);   /* like the Wii U's */
 	base_heap[1] = (u32)heap_mem2;                                                  /* MEM2: expanded heap */
-	base_heap[8] = frmh_make(MEM1_FREE_START, 0x00200000);                        /* foreground bucket (MEM1, keeps MEM2 in one piece) */
+	base_heap[8] = frmh_make(MEM1_BUCKET, MEM1_FREE_START - MEM1_BUCKET);          /* foreground bucket (MEM1, keeps MEM2 in one piece) */
 	sysinfo[0] = 243000000; sysinfo[1] = 0; sysinfo[2] = 729000000;    /* bus clock, core clock */
 
 	/* resolve imports */
@@ -962,8 +995,8 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00400000 }, { "GroupGfx", 0x00a80000 }, { "GroupRes", 0x01880000 },
-			{ "GroupSnd", 0x00100000 }, { "GroupScene", 0x00800000 }, { "GroupMii", 0x00100000 },
+			{ "GroupSys", 0x005C0000 }, { "GroupGfx", 0x01180000 }, { "GroupRes", 0x01680000 },
+			{ "GroupSnd", 0x00100000 }, { "GroupScene", 0x00300000 }, { "GroupMii", 0x00100000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
@@ -985,8 +1018,8 @@ int rt_main(void)
 		for (ad = H->base; ad < H->base + H->size - 16; ad += 4) {
 			u32 *w = (u32 *)ad;
 			if (!bigmem && w[0] == 0x813c02b0 && w[1] == 0x3d000200 && w[2] == 0x801c02ac && w[3] == 0x3908ff80) {
-				w[0] = 0x3d200040;            /* lis r9, 0x40   -> 4 MB MEM2 */
-				w[1] = 0x3d000030;            /* lis r8, 0x30   -> 3 MB - 0x80 MEM1 (GS ring buffers live here) */
+				w[0] = 0x3d200010;            /* lis r9, 0x10   -> 1 MB MEM2 (render targets are tokens) */
+				w[1] = 0x3d000028;            /* lis r8, 0x28   -> 2.5 MB - 0x80 MEM1 (agl needs 2.25 MB there) */
 				n++;
 			}
 		}
@@ -1007,12 +1040,23 @@ int rt_main(void)
 	   keyboard 26 MB): they never touch it, so it shrinks to 64 KB. */
 	{
 		static const u32 fix[][3] = {
-			/* the error viewer heap keeps its nominal size: the menu measures it, and nothing allocates from it */
-			{ 0x8067e894, 0x3c600160, 0x3c600001 },     /* erreula: work memory size */
+			{ 0x8067e274, 0x3c800160, 0x3c800004 },     /* erreula: heap over its (shrunk) work memory ... */
+			{ 0x8067e308, 0x3f9c0160, 0x3f9c0004 },     /* ... and the menu's check of its use, same size */
+			{ 0x8067e530, 0x3c800128, 0x3c800002 },     /* erreula: framework buffer 18.5 MB -> 128 KB */
+			{ 0x8067e894, 0x3c600160, 0x3c600004 },     /* erreula: work memory 22 MB -> 256 KB */
 			{ 0x8076536c, 0x546007ff, 0x3c600001 },     /* swkbd: work memory size ... */
 			{ 0x80765370, 0x39800000, 0x4e800020 },     /* ... and return */
-			{ 0x808ea5b4, 0x801c02b4, 0x3c000008 },
-			{ 0x808ea3d8, 0x801c02ac, 0x3c000040 },     /* agl work heap: 8 MB -> 4 MB */     /* gfx triple-buffered GPU work buffer: 24 MB -> 3 MB */
+			{ 0x808ea5b4, 0x801c02b4, 0x3c000004 },     /* gfx triple-buffered GPU work buffer: 24 MB -> 1.5 MB */
+			{ 0x808d3858, 0x7d6a5030, 0x39400100 },     /* gsys draw buffers (x2): 1024 -> 256 ... */
+			{ 0x808d38f0, 0x7c066030, 0x38c00400 },     /* ... 4096 -> 1024 ... */
+			{ 0x808d3944, 0x3c000008, 0x3c000002 },
+			{ 0x808d3844, 0x7c0a3830, 0x39400100 },     /* (the counts are rounded to powers of two first) */
+			{ 0x808d38dc, 0x7c065830, 0x38c00400 },
+			{ 0x80465ca0, 0x39600800, 0x39600400 },     /* font glyph cache 2048x2048 -> 1024x1024 (4 MB -> 1 MB) */
+			{ 0x808dbd5c, 0x3c600005, 0x3c600002 },     /* gsys work buffers (x4): 320 KB -> 128 KB */
+			{ 0x808d3928, 0x7ce83030, 0x39000020 },     /* gsys contexts 128 -> 32 (22 KB each) */
+			{ 0x808d393c, 0x7d684830, 0x39000020 },     /* ... 512 KB -> 128 KB: 1.6 MB -> 0.4 MB each */
+			{ 0x808ea3d8, 0x801c02ac, 0x3c000030 },     /* agl work heap: 8 MB -> 3 MB (2.25 MB used) */
 			/* drmapp's 8 MB heap is used by the menu itself for other things: left alone */
 		};
 		unsigned q, n = 0;
@@ -1038,6 +1082,15 @@ int rt_main(void)
 				if (w[0] == spins[k2].tail[0] && w[1] == spins[k2].tail[1] && w[2] == spins[k2].tail[2]) { spin_patch(ad + 8); n++; }
 		}
 		logf_("spin-wait loops patched to yield:", 0, 0, n, 2);
+	}
+	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */
+	if (!bigmem && *(u32 *)0x8044966c == (0x48000001 | ((0x80848850 - 0x8044966c) & 0x03FFFFFC))) {
+		group_stub[0] = 0x39600000 | GROUP_STUB_ID;                                  /* li r11, id */
+		group_stub[1] = 0x48000000 | ((H->base - (u32)&group_stub[1]) & 0x03FFFFFC);  /* b trampoline */
+		flush_range((u32)group_stub, 8); icache_range((u32)group_stub, 8);
+		*(u32 *)0x8044966c = 0x48000001 | (((u32)group_stub - 0x8044966c) & 0x03FFFFFC);
+		flush_range(0x8044966c, 4); icache_range(0x8044966c, 4);
+		LOG("group heap creation hooked");
 	}
 	flush_range(H->base, H->size);
 	icache_range(H->base, H->size);

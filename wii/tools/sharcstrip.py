@@ -39,6 +39,11 @@ if __name__ == '__main__':
     print('code bytes', sum(r[4] for r in res), 'entry bytes', sum(r[1] for r in res))
 
 STUB = 0x20      # bytes of code kept for a shader that is never drawn with
+# GX2 shader struct sizes and the count fields of its tables (uniform blocks, uniform vars,
+# initial values, loop vars, sampler vars, attribute vars), offsets within the entry's data
+STRUCT = {0: (0x134, (0xdc, 0xe4, 0xec, 0xf4, 0xfc, 0x104)), 1: (0xe8, (0xb0, 0xb8, 0xc0, 0xc8, 0xd0))}
+
+TABLES = True
 
 def strip(d, keep):
     """keep: set of (code_size, code_hash). Returns the shrunk archive.
@@ -60,8 +65,18 @@ def strip(d, keep):
             code = d[o + 0x10 + co:o + 0x10 + co + cs]
             if (cs, code_hash(code)) not in keep:
                 fs, fo = code_fields(kind)
-                e = e[:0x10 + co + STUB]
-                struct.pack_into('<I', e, 0x10 + fs, STUB)
+                ssize, counts = STRUCT[kind]
+                if TABLES and ssize <= co:
+                    # drop the tables too: the shader is never drawn, nothing looks its names up
+                    e = e[:0x10 + ssize]
+                    for c in counts: struct.pack_into('<I', e, 0x10 + c, 0)
+                    pad = (-(len(out) + len(e))) % 0x100
+                    e += bytes(pad)
+                    struct.pack_into('<II', e, 0x10 + fs, STUB, len(e) - 0x10)
+                    e += code[:STUB]
+                else:
+                    e = e[:0x10 + co + STUB]
+                    struct.pack_into('<I', e, 0x10 + fs, STUB)
                 struct.pack_into('<I', e, 0, len(e))
                 struct.pack_into('<I', e, 12, len(e) - 0x10)
         last = len(out)
