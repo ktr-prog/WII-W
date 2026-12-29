@@ -506,7 +506,7 @@ H(MEMAllocFromExpHeapEx) { UNUSED; return heap_alloc_any(a[0], a[1], (s32)a[2]);
 H(MEMFreeToExpHeap) { UNUSED; exph_free((struct exph *)a[0], (void *)a[1]); return 0; }
 /* sead makes its root heap from all of MEM2; the menu also allocates from MEM2 directly (the error
    viewer's buffers, ...), so keep some back on real memory */
-#define MEM2_DIRECT_RESERVE 0x00200000u
+#define MEM2_DIRECT_RESERVE 0x00240000u
 H(MEMGetAllocatableSizeForExpHeapEx)
 {
 	u32 n = exph_free_total((struct exph *)a[0], 1);
@@ -917,7 +917,11 @@ static void lyt_text_cap(void)
    MEM1 instead (sead::ExpHeap::create(address, size, name, opt)), so MEM2 holds the other five. */
 #define GROUP_STUB_ID 0x7F00
 static u32 group_stub[2] __attribute__((aligned(32)));
-static int sysgrp_done;
+/* group heaps placed in MEM1, matched by their (unique) sizes in the group table */
+static struct { u32 size, addr, done; } mem1_groups[] = {
+	{ 0x006C0000, 0x80CC0000, 0 },      /* GroupScene */
+	{ 0x000FF000, 0x81380000, 0 },      /* GroupMii (ends at the MEM1 frame heap) */
+};
 /* other sead heaps the menu creates with fixed sizes (return address of the create call -> size
    on real memory); measured in the harness */
 /* Heaps the Mii Plaza and the TV screens never touch shrink to req / div (at least min). */
@@ -949,14 +953,16 @@ static u64 group_create(u32 *a, u32 lr)
 			if (a[0] > n) a[0] = n;
 			break;
 		}
-	if (!sysgrp_done && a[0] == MEM1_SYSGRP_SIZE) {
-		sysgrp_done = 1;
-		u32 h = call_menu(0x808489dc, MEM1_SYSGRP, a[0], a[1], a[4], 0, 0);
+	for (i = 0; i < sizeof mem1_groups / sizeof mem1_groups[0]; i++) {
+		u32 h, *ind;
+		if (mem1_groups[i].done || a[0] != mem1_groups[i].size) continue;
+		mem1_groups[i].done = 1;
+		h = call_menu(0x808489dc, mem1_groups[i].addr, a[0], a[1], a[4], 0, 0);
 		/* sead finds the heap of a pointer through its root and independent heap lists
 		   (count, capacity, array at 0x80bb33c8): add it there, it is not under the root */
-		u32 *ind = (u32 *)0x80bb33c8;
-		if (h && ind[0] < ind[1] && ind[2]) { ((u32 *)ind[2])[ind[0]] = h; ind[0]++; LOG("GroupScene heap placed in MEM1"); }
-		else LOG("!! GroupScene heap in MEM1 not registered");
+		ind = (u32 *)0x80bb33c8;
+		if (h && ind[0] < ind[1] && ind[2]) { ((u32 *)ind[2])[ind[0]] = h; ind[0]++; logf_("group heap placed in MEM1 at", 0, 0, mem1_groups[i].addr, 1); }
+		else LOG("!! group heap in MEM1 not registered");
 		return R(h);
 	}
 	return R(call_menu(0x80848850, a[0], a[1], a[2], a[3], a[4], 0));
@@ -1075,8 +1081,8 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00980000 }, { "GroupGfx", 0x01180000 }, { "GroupRes", 0x00f00000 },
-			{ "GroupSnd", 0x00180000 }, { "GroupScene", 0x007C0000 }, { "GroupMii", 0x00100000 },
+			{ "GroupSys", 0x00900000 }, { "GroupGfx", 0x01180000 }, { "GroupRes", 0x00f00000 },
+			{ "GroupSnd", 0x00280000 }, { "GroupScene", 0x006C0000 }, { "GroupMii", 0x000FF000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
@@ -1111,9 +1117,9 @@ int rt_main(void)
 		u32 ad, n = 0;
 		for (ad = H->base; ad < H->base + H->size - 12; ad += 4) {
 			u32 *w = (u32 *)ad;
-			if (!bigmem && w[0] == 0x9001000c && w[1] == 0x3c6004b0 && w[2] == 0x93810010) { w[1] = 0x3c600180; n++; }
+			if (!bigmem && w[0] == 0x9001000c && w[1] == 0x3c6004b0 && w[2] == 0x93810010) { w[1] = 0x3c600018; n++; }
 		}
-		LOG(n ? "TexHeap resized (75 MB -> 24 MB)" : "!! TexHeap pattern not found");
+		LOG(n ? "TexHeap resized (75 MB -> 1.5 MB)" : "!! TexHeap pattern not found");
 	}
 
 	/* Work memory for system libraries we replace with stubs (error viewer 22 MB, software
