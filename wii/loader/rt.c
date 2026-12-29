@@ -95,7 +95,7 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 #define MEM2_RT_END 0x933C0000u           /* IOS keeps 0x933E0000 and up */
 #define MEM1_BUCKET 0x80C00000u
 #define MEM1_FREE_START 0x80C40000u       /* runtime data in MEM1 */
-#define MEM1_FREE_END 0x80CC0000u        /* (the system font is a Latin subset, 170 KB) */
+#define MEM1_FREE_END 0x80C80000u        /* (the system font is a Latin subset, 170 KB) */
 #define MEM1_SYSGRP 0x80CC0000u           /* GroupScene (matched by its size) */
 #define MEM1_SYSGRP_SIZE 0x007C0000u
 #define MEM1_FRM_START 0x81480000u        /* MEM1 base heap (frame heap) */
@@ -919,7 +919,7 @@ static void lyt_text_cap(void)
 static u32 group_stub[2] __attribute__((aligned(32)));
 /* group heaps placed in MEM1, matched by their (unique) sizes in the group table */
 static struct { u32 size, addr, done; } mem1_groups[] = {
-	{ 0x007C0000, 0x80CC0000, 0 },      /* GroupScene (ends at the MEM1 frame heap) */
+	{ 0x00800000, 0x80C80000, 0 },      /* GroupScene (ends at the MEM1 frame heap) */
 };
 /* other sead heaps the menu creates with fixed sizes (return address of the create call -> size
    on real memory); measured in the harness */
@@ -1081,7 +1081,7 @@ int rt_main(void)
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
 			{ "GroupSys", 0x00900000 }, { "GroupGfx", 0x01080000 }, { "GroupRes", 0x00f00000 },
-			{ "GroupSnd", 0x00280000 }, { "GroupScene", 0x007C0000 }, { "GroupMii", 0x00200000 },
+			{ "GroupSnd", 0x00280000 }, { "GroupScene", 0x00800000 }, { "GroupMii", 0x00200000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
