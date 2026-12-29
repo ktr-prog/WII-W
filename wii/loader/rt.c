@@ -1249,8 +1249,8 @@ int rt_main(void)
 			{ 0x808d3928, 0x7ce83030, 0x39000020 },     /* gsys contexts 128 -> 32 (22 KB each) */
 			{ 0x808d393c, 0x7d684830, 0x39000020 },     /* ... 512 KB -> 128 KB: 1.6 MB -> 0.4 MB each */
 			{ 0x808ea3d8, 0x801c02ac, 0x3c000030 },     /* agl work heap: 8 MB -> 3 MB (the icon heap setup needs it) */
-			{ 0x80a34fdc, 0x3d400080, 0x3d400010 },     /* drmapp: minimum work memory 8 MB -> 1 MB */
-			{ 0x80a35144, 0x3c600080, 0x3c600010 },     /* drmapp: work memory 8 MB -> 1 MB */
+			{ 0x80a34fdc, 0x3d400080, 0x3d400004 },     /* drmapp: minimum work memory 8 MB -> 256 KB */
+			{ 0x80a35144, 0x3c600080, 0x3c600004 },     /* drmapp: work memory 8 MB -> 256 KB */
 		};
 		unsigned q, n = 0;
 		for (q = 0; q < sizeof fix / sizeof fix[0]; q++)
