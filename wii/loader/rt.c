@@ -919,8 +919,8 @@ static void lyt_text_cap(void)
 static u32 group_stub[2] __attribute__((aligned(32)));
 /* group heaps placed in MEM1, matched by their (unique) sizes in the group table */
 static struct { u32 size, addr, done; } mem1_groups[] = {
-	{ 0x006C0000, 0x80CC0000, 0 },      /* GroupScene */
-	{ 0x000FF000, 0x81380000, 0 },      /* GroupMii (ends at the MEM1 frame heap) */
+	{ 0x005C0000, 0x80CC0000, 0 },      /* GroupScene */
+	{ 0x001FF000, 0x81280000, 0 },      /* GroupMii (ends at the MEM1 frame heap) */
 };
 /* other sead heaps the menu creates with fixed sizes (return address of the create call -> size
    on real memory); measured in the harness */
@@ -1082,7 +1082,7 @@ int rt_main(void)
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
 			{ "GroupSys", 0x00900000 }, { "GroupGfx", 0x01180000 }, { "GroupRes", 0x00f00000 },
-			{ "GroupSnd", 0x00280000 }, { "GroupScene", 0x006C0000 }, { "GroupMii", 0x000FF000 },
+			{ "GroupSnd", 0x00280000 }, { "GroupScene", 0x005C0000 }, { "GroupMii", 0x001FF000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
@@ -1140,6 +1140,10 @@ int rt_main(void)
 			{ 0x808d38dc, 0x7c065830, 0x38c00400 },
 			{ 0x80465ca0, 0x39600800, 0x39600200 },     /* font glyph cache 2048x2048 -> 512x512 (4 MB -> 256 KB) */
 			{ 0x80465cd0, 0x3908f000, 0x39004000 },     /* font work: 12 x 60 KB -> 12 x 16 KB per font (x3) */
+			{ 0x80476380, 0x7f68482e, 0x3b601000 },     /* Mii plaza: 213 visitor slot heaps of 4 KB (no Miiverse visitors) ... */
+			{ 0x8047639c, 0x83680000, 0x3b601000 },     /* ... instead of their full sizes (75 MB) ... */
+			{ 0x804764e8, 0x7f69502e, 0x3b600800 },     /* ... and the heaps inside them 2 KB */
+			{ 0x80476504, 0x83690000, 0x3b600800 },
 			{ 0x8057b16c, 0x4bf9c495, 0x38600000 },     /* Miiverse (Olive) data: not created (39 MB) ... */
 			{ 0x8057b174, 0x4bf9c5b1, 0x60000000 },     /* ... nor started */
 			{ 0x808dbd5c, 0x3c600005, 0x3c600002 },     /* gsys work buffers (x4): 320 KB -> 128 KB */
