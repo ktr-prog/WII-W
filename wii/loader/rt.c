@@ -1011,6 +1011,7 @@ int rt_main(void)
 			{ 0x8067e894, 0x3c600160, 0x3c600001 },     /* erreula: work memory size */
 			{ 0x8076536c, 0x546007ff, 0x3c600001 },     /* swkbd: work memory size ... */
 			{ 0x80765370, 0x39800000, 0x4e800020 },     /* ... and return */
+			{ 0x808ea5b4, 0x801c02b4, 0x3c000008 },     /* gfx triple-buffered GPU work buffer: 24 MB -> 3 MB */
 			/* drmapp's 8 MB heap is used by the menu itself for other things: left alone */
 		};
 		unsigned q, n = 0;
