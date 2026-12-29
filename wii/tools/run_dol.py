@@ -103,6 +103,12 @@ for wa in [int(x, 16) for x in os.environ.get("WATCH", "").split(",") if x]:
 from unicorn import UC_HOOK_CODE
 for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
     def _bp(u, a, s, d):
+        n = globals().get("_bpn", 0) + 1; globals()["_bpn"] = n
+        if os.environ.get("BPONCE") and n > int(os.environ["BPONCE"]): return
+        if os.environ.get("BPSAVE") and n == int(os.environ.get("BPSAVEAT", "1")):
+            ad, ln = [int(x, 16) for x in os.environ["BPSAVE"].split(",")]
+            open("/tmp/bpmem.bin", "wb").write(bytes(u.mem_read(ad, ln)))
+            print(f"   saved {ln:#x} bytes at {ad:#x}", flush=True)
         cond = os.environ.get("BPIF")              # e.g. r3=0x96222360
         if cond:
             r, _, v = cond.partition("=")
