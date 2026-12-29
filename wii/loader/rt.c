@@ -980,8 +980,19 @@ static void title_shrink(void)
 			u32 w = *(u32 *)a, op = w >> 26, ra = (w >> 16) & 31;
 			if ((w & 0xFFFF) == 0x168 && ((op == 14 && ra == 0) || op == 10 || op == 11)) { *(u32 *)a = (w & 0xFFFF0000) | TITLE_MAX; n++; }
 		}
-	patch_lo(0x8057115c, 0x3c60000c, hi); patch_lo(0x80571160, 0x3863d740, lo);
-	patch_lo(0x804d5184, 0x3c60000c, hi); patch_lo(0x804d518c, 0x3863d740, lo);
+	{	/* every "lis rX,0xc; addi rY,rX,-0x28c0" (= list size) in the menu's own code */
+		static const u32 pairs[][2] = {
+			{ 0x804d50f8, 0x804d5100 }, { 0x804d5184, 0x804d518c }, { 0x804d588c, 0x804d5894 },
+			{ 0x804d58a4, 0x804d58ac }, { 0x8057115c, 0x80571160 }, { 0x80571620, 0x80571628 },
+			{ 0x8074e790, 0x8074e79c },
+		};
+		for (r = 0; r < sizeof pairs / sizeof pairs[0]; r++) {
+			u32 *l = (u32 *)pairs[r][0], *ad = (u32 *)pairs[r][1];
+			if ((*l & 0xFFFF) != 0xc || (*ad & 0xFFFF) != 0xd740) { logf_("!! title list size pattern at", 0, 0, pairs[r][0], 1); continue; }
+			*l = (*l & 0xFFFF0000) | (u32)(hi & 0xFFFF); *ad = (*ad & 0xFFFF0000) | (u32)(lo & 0xFFFF);
+			flush_range((u32)l, 0x20); icache_range((u32)l, 0x20);
+		}
+	}
 	patch_lo(0x806177ac, 0x38607080, TITLE_MAX * 0x50);
 	flush_range(0x80564000, 0x10000); icache_range(0x80564000, 0x10000);
 	flush_range(0x804d5000, 0x400); icache_range(0x804d5000, 0x400);
@@ -995,7 +1006,8 @@ static void title_shrink(void)
 static u32 group_stub[2] __attribute__((aligned(32)));
 /* group heaps placed in MEM1, matched by their (unique) sizes in the group table */
 static struct { u32 size, addr, done; } mem1_groups[] = {
-	{ 0x00800000, 0x80C80000, 0 },      /* GroupScene (ends at the MEM1 frame heap) */
+	{ 0x00580000, 0x80C80000, 0 },      /* GroupScene */
+	{ 0x00280000, 0x81200000, 0 },      /* GroupSnd (ends at the MEM1 frame heap) */
 };
 /* other sead heaps the menu creates with fixed sizes (return address of the create call -> size
    on real memory); measured in the harness */
@@ -1018,6 +1030,7 @@ static const struct { u32 lr, min, div; } heap_fit[] = {
 	{ 0x80617664, 0x10000, 0 },     /* 1.65 MB */
 	{ 0x80575d90, 0x20000, 0 },     /* 1 MB x5 */
 	{ 0x80477644, 0x10000, 0 },     /* MiiWorkHeap 0.42 MB, unused */
+	{ 0x804b4028, 0x20000, 0 },     /* 0.93 MB, 70 KB used */
 };
 static u64 group_create(u32 *a, u32 lr)
 {
@@ -1157,8 +1170,8 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00900000 }, { "GroupGfx", 0x01100000 }, { "GroupRes", 0x00f00000 },
-			{ "GroupSnd", 0x00280000 }, { "GroupScene", 0x00800000 }, { "GroupMii", 0x001C0000 },
+			{ "GroupSys", 0x00900000 }, { "GroupGfx", 0x01100000 }, { "GroupRes", 0x01220000 },
+			{ "GroupSnd", 0x00280000 }, { "GroupScene", 0x00580000 }, { "GroupMii", 0x00110000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
@@ -1236,7 +1249,8 @@ int rt_main(void)
 			{ 0x808d3928, 0x7ce83030, 0x39000020 },     /* gsys contexts 128 -> 32 (22 KB each) */
 			{ 0x808d393c, 0x7d684830, 0x39000020 },     /* ... 512 KB -> 128 KB: 1.6 MB -> 0.4 MB each */
 			{ 0x808ea3d8, 0x801c02ac, 0x3c000030 },     /* agl work heap: 8 MB -> 3 MB (the icon heap setup needs it) */
-			/* drmapp's 8 MB heap is used by the menu itself for other things: left alone */
+			{ 0x80a34fdc, 0x3d400080, 0x3d400010 },     /* drmapp: minimum work memory 8 MB -> 1 MB */
+			{ 0x80a35144, 0x3c600080, 0x3c600010 },     /* drmapp: work memory 8 MB -> 1 MB */
 		};
 		unsigned q, n = 0;
 		for (q = 0; q < sizeof fix / sizeof fix[0]; q++)
@@ -1265,7 +1279,7 @@ int rt_main(void)
 	olive_guard();
 	pool_shrink();
 	nim_shrink();
-	/* title_shrink(); -- the 0xbd740-byte title list is copied by value in many places (0x805f7xxx, 0x806885xx, 0x804d58xx): not yet */
+	title_shrink();
 	lyt_text_cap();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */
 	if (!bigmem && *(u32 *)0x8044966c == (0x48000001 | ((0x80848850 - 0x8044966c) & 0x03FFFFFC))) {
