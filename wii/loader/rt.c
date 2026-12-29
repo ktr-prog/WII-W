@@ -1144,6 +1144,7 @@ int rt_main(void)
 			{ 0x8047639c, 0x83680000, 0x3b601000 },     /* ... instead of their full sizes (75 MB) ... */
 			{ 0x804764e8, 0x7f69502e, 0x3b600800 },     /* ... and the heaps inside them 2 KB */
 			{ 0x80476504, 0x83690000, 0x3b600800 },
+			{ 0x8061960c, 0x39600058, 0x39600010 },     /* title icon slots 88 -> 16 (82 KB each; Wii channels show names) */
 			{ 0x8057b16c, 0x4bf9c495, 0x38600000 },     /* Miiverse (Olive) data: not created (39 MB) ... */
 			{ 0x8057b174, 0x4bf9c5b1, 0x60000000 },     /* ... nor started */
 			{ 0x808dbd5c, 0x3c600005, 0x3c600002 },     /* gsys work buffers (x4): 320 KB -> 128 KB */
