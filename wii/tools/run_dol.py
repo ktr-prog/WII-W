@@ -147,7 +147,8 @@ for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
             # e.g. r3+4@ : read word at r3+4 and dump there ;  r3 : dump at r3
             deref = expr.endswith("@"); e = expr.rstrip("@")
             reg, _, off = e.partition("+")
-            ad = u.reg_read(UC_PPC_REG_0 + int(reg[1:])) + (int(off, 0) if off else 0)
+            if reg.startswith("A"): ad = int(reg[1:], 16) + (int(off, 0) if off else 0)   # absolute address
+            else: ad = u.reg_read(UC_PPC_REG_0 + int(reg[1:])) + (int(off, 0) if off else 0)
             try:
                 if deref: ad = struct.unpack(">I", u.mem_read(ad, 4))[0]
                 raw = bytes(u.mem_read(ad, 128))

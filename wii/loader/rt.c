@@ -95,9 +95,9 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 #define MEM2_RT_END 0x933C0000u           /* IOS keeps 0x933E0000 and up */
 #define MEM1_BUCKET 0x80C00000u
 #define MEM1_FREE_START 0x80C40000u       /* runtime data in MEM1 */
-#define MEM1_FREE_END 0x80EC0000u
-#define MEM1_SYSGRP 0x80EC0000u           /* GroupSys */
-#define MEM1_SYSGRP_SIZE 0x005C0000u
+#define MEM1_FREE_END 0x80CC0000u        /* (the system font is a Latin subset, 170 KB) */
+#define MEM1_SYSGRP 0x80CC0000u           /* GroupSys */
+#define MEM1_SYSGRP_SIZE 0x007C0000u
 #define MEM1_FRM_START 0x81480000u        /* MEM1 base heap (frame heap) */
 #define MEM1_FRM_END 0x81700000u
 
@@ -893,6 +893,26 @@ static void olive_guard(void)
 	LOG("Miiverse calls guarded");
 }
 
+/* Layout text boxes get string and glyph buffers for their longest possible text (many hundreds of
+   characters each, several MB over all screens); cap the length at 160 characters:
+   nw::lyt::TextBox::AllocStringBuffer(len) at 0x807fb404, "or. r31,r4,r4" -> thunk */
+#define LYT_TEXT_MAX 160
+static u32 lyt_thunk[5] __attribute__((aligned(32)));
+static void lyt_text_cap(void)
+{
+	u32 e = 0x807fb410;
+	if (*(u32 *)e != 0x7c9f2379) { LOG("!! text buffer pattern not found"); return; }
+	lyt_thunk[0] = 0x28040000 | LYT_TEXT_MAX;                    /* cmplwi r4, max */
+	lyt_thunk[1] = 0x40810008;                                   /* ble +8 */
+	lyt_thunk[2] = 0x38800000 | LYT_TEXT_MAX;                    /* li r4, max */
+	lyt_thunk[3] = 0x7c9f2379;                                   /* or. r31, r4, r4 */
+	lyt_thunk[4] = 0x48000000 | ((e + 4 - (u32)&lyt_thunk[4]) & 0x03FFFFFC);
+	*(u32 *)e = 0x48000000 | (((u32)lyt_thunk - e) & 0x03FFFFFC);
+	flush_range((u32)lyt_thunk, 20); icache_range((u32)lyt_thunk, 20);
+	flush_range(e, 4); icache_range(e, 4);
+	LOG("layout text buffers capped");
+}
+
 /* The menu creates its six group heaps from the sead root heap (all of MEM2). GroupSys goes to
    MEM1 instead (sead::ExpHeap::create(address, size, name, opt)), so MEM2 holds the other five. */
 #define GROUP_STUB_ID 0x7F00
@@ -1050,7 +1070,7 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x005C0000 }, { "GroupGfx", 0x01180000 }, { "GroupRes", 0x01680000 },
+			{ "GroupSys", 0x007C0000 }, { "GroupGfx", 0x01180000 }, { "GroupRes", 0x01680000 },
 			{ "GroupSnd", 0x00100000 }, { "GroupScene", 0x00300000 }, { "GroupMii", 0x00100000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
@@ -1141,6 +1161,7 @@ int rt_main(void)
 		logf_("spin-wait loops patched to yield:", 0, 0, n, 2);
 	}
 	olive_guard();
+	lyt_text_cap();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */
 	if (!bigmem && *(u32 *)0x8044966c == (0x48000001 | ((0x80848850 - 0x8044966c) & 0x03FFFFFC))) {
 		group_stub[0] = 0x39600000 | GROUP_STUB_ID;                                  /* li r11, id */
