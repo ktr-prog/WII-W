@@ -59,13 +59,17 @@ static u32 fmt_block_bytes(u32 fmt) { u32 f = fmt & 0x3F; return (f == 0x31 || f
 static void level_layout(u32 we, u32 he, u32 bpp, u32 req, u32 *mode, u32 *pitch, u32 *ph, u32 *align)
 {
 	u32 m = req, pa;
+	if (m == 16) {                                        /* GX2_TILE_MODE_LINEAR_SPECIAL: untouched rows */
+		*pitch = we; *ph = he; *align = 0x100; *mode = 16;
+		return;
+	}
 	if (m == 0 || m >= 4) {
 		pa = 32 * ((256 / bpp / 8) > 1 ? 256 / bpp / 8 : 1);
 		m = (we >= pa && he >= 16) ? 4 : 2;                 /* 2D thin1, or 1D for small levels */
 	}
 	if (m == 4) {
 		pa = 32 * ((256 / bpp / 8) > 1 ? 256 / bpp / 8 : 1);
-		*pitch = (we + pa - 1) / pa * pa; *ph = (he + 15) & ~15u; *align = 0x800 * (bpp >= 64 ? 2 : 1);
+		*pitch = (we + pa - 1) / pa * pa; *ph = (he + 15) & ~15u; *align = 0x100;     /* real GX2 says 0x800; data placed by files is only 0x100-aligned and we never DMA it */
 	} else if (m == 2 || m == 3) {
 		u32 p = (we + 7) & ~7u;
 		while ((p * 8 * bpp / 8) % 256) p += 8;
@@ -80,7 +84,7 @@ static void surface_calc(u32 *s)
 {
 	u32 w = s[1] ? s[1] : 1, h = s[2] ? s[2] : 1, d = s[3] ? s[3] : 1, mips = s[4] ? s[4] : 1, fmt = s[5];
 	u32 blk = fmt_block(fmt) ? 4 : 1, bpp = fmt_block(fmt) ? fmt_block_bytes(fmt) * 8 : fmt_bpp(fmt);
-	u32 req = s[12], lv, total = 0, mw = w, mh = h;
+	u32 req = s[12], lv, total = 0, mw = w, mh = h, req0 = s[12];
 	if (bpp < 8) bpp = 8;
 	for (lv = 0; lv < mips && lv < 14; lv++) {
 		u32 mode, pitch, ph, al, size;
@@ -98,10 +102,17 @@ static void surface_calc(u32 *s)
 	}
 	s[10] = (total + 0xFF) & ~0xFFu;
 	if (mips > 1) s[16] = 0;
+	if (sim && *(volatile u32 *)0x80003F10) {
+		char b[120], *p = fmt_str(b, "surf w "); p = fmt_dec(p, w); p = fmt_str(p, " h "); p = fmt_dec(p, h);
+		p = fmt_str(p, " fmt "); p = fmt_hex(p, fmt, 3); p = fmt_str(p, " req "); p = fmt_dec(p, req0);
+		p = fmt_str(p, " mode "); p = fmt_dec(p, s[12]); p = fmt_str(p, " use "); p = fmt_hex(p, s[7], 2);
+		p = fmt_str(p, " size "); p = fmt_hex(p, s[8], 6); p = fmt_str(p, " al "); p = fmt_hex(p, s[14], 4);
+		LOG(b);
+	}
 	/* Colour/depth buffers live in the Wii's EFB; when one is also sampled as a texture, the GX
 	   layer copies the EFB into a texture of its own. Either way the menu's memory for it is
 	   never touched, so it only gets a token allocation. */
-	if (s[7] & 6) { s[8] = 0x800; s[10] = 0; }
+	if ((s[7] & 6) && !bigmem) { s[8] = 0x800; s[10] = 0; }
 }
 
 /* ---- handlers ---- */
@@ -129,7 +140,7 @@ H(GX2CalcSurfaceSizeAndAlignment)
 	u32 *sf = (u32 *)a[0], lr = stk[-1];
 	UNUSED;
 	surface_calc(sf);
-	if (lr >= AGL_TEXINIT_START && lr < AGL_TEXINIT_END && sf[1] * sf[2] >= 256 * 256) { sf[8] = 0x800; sf[10] = 0; }
+	if (!bigmem && lr >= AGL_TEXINIT_START && lr < AGL_TEXINIT_END && sf[1] * sf[2] >= 256 * 256) { sf[8] = 0x800; sf[10] = 0; }
 	return 0;
 }
 H(GX2CalcColorBufferAuxInfo) { UNUSED; if (a[1]) *(u32 *)a[1] = 0; if (a[2]) *(u32 *)a[2] = 0x800; return 0; }

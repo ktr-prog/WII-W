@@ -177,7 +177,8 @@ def shrink_fres(raw):
             struct.pack_into(">i", out, fo + 0xb4, 0)
             struct.pack_into(">I", out, fo + 4 + 40, 0)            # mipSize
             continue
-        al = 64 if kind == "tex" else (0x100 if kind == "buf" else 0x80)
+        # keep each blob's original alignment (GX2 buffers and embedded shader archives need it)
+        al = 64 if kind == "tex" else max(0x100, min((a & -a) if a else 0x2000, 0x2000))
         out += b"\0" * ((-len(out)) % al)
         pos = len(out)
         if kind == "tex":

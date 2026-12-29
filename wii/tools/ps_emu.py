@@ -24,10 +24,19 @@ def _single(x):
         return math.copysign(math.inf, x)
 
 
+class _PS1View:
+    def __init__(self, p):
+        self.p = p
+
+    def __getitem__(self, n):
+        return self.p.get_ps1(n)
+
+
 class PairedSingles:
     def __init__(self, uc):
         self.uc = uc
-        self.ps1 = [0.0] * 32
+        self._ps1 = [0.0] * 32
+        self.shadow = [None] * 32        # FPR bits as we last wrote them
         self.gqr = [0] * 8
         self.count = 0
 
@@ -38,12 +47,27 @@ class PairedSingles:
     def set_gpr(self, n, v):
         self.uc.reg_write(UC_PPC_REG_0 + n, v & 0xFFFFFFFF)
 
+    @property
+    def ps1(self):
+        return _PS1View(self)
+
+    def get_ps1(self, n):
+        """Broadway writes ps1 too for lfs and single-precision arithmetic (ps1 = ps0). Unicorn does
+        not, so when the register changed behind our back, take ps1 from ps0."""
+        bits = self.uc.reg_read(UC_PPC_REG_FPR0 + n)
+        if bits != self.shadow[n]:
+            self._ps1[n] = _single(_d2f(bits))
+            self.shadow[n] = bits
+        return self._ps1[n]
+
     def ps0(self, n):
         return _d2f(self.uc.reg_read(UC_PPC_REG_FPR0 + n))
 
     def set_ps(self, n, a, b):
-        self.uc.reg_write(UC_PPC_REG_FPR0 + n, _f2d(_single(a)))
-        self.ps1[n] = _single(b)
+        bits = _f2d(_single(a))
+        self.uc.reg_write(UC_PPC_REG_FPR0 + n, bits)
+        self._ps1[n] = _single(b)
+        self.shadow[n] = bits
 
     # quantized memory access
     def _load(self, addr, typ, scale):

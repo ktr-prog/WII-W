@@ -31,6 +31,7 @@ for s in elf.iter_sections():
 uc.mem_write(0x80003F00, struct.pack(">I", 0x53494D55))
 if os.environ.get("BIGMEM"): uc.mem_write(0x80003F04, struct.pack(">I", 0x4249474D))
 if os.environ.get("TRACEFRAME"): uc.mem_write(0x80003F08, struct.pack(">I", int(os.environ["TRACEFRAME"])))
+if os.environ.get("SURFLOG"): uc.mem_write(0x80003F10, struct.pack(">I", 1))
 uc.reg_write(UC_PPC_REG_1, syms["__stack_top"] - 64)
 uc.reg_write(UC_PPC_REG_MSR, uc.reg_read(UC_PPC_REG_MSR) | 0x2000)
 lines = []
@@ -172,6 +173,17 @@ while True:
         if os.environ.get("PROF") and executed % (CHUNK * 25) == 0:
             top = sorted(prof.items(), key=lambda kv: -kv[1])[:6]
             nc = struct.unpack(">I", uc.mem_read(syms["ncalls"], 4))[0] if "ncalls" in syms else 0
+            if nc == globals().get("_lastnc") and not globals().get("_btdone"):
+                globals()["_btdone"] = 1
+                sp = uc.reg_read(UC_PPC_REG_1); ch = [f"{uc.reg_read(UC_PPC_REG_LR):#x}"]
+                for _ in range(16):
+                    try:
+                        nsp = struct.unpack(">I", uc.mem_read(sp, 4))[0]
+                        if not nsp: break
+                        ch.append(f"{struct.unpack('>I', uc.mem_read(nsp + 4, 4))[0]:#x}"); sp = nsp
+                    except Exception: break
+                print("   stuck, bt " + " ".join(ch) + " regs " + " ".join(f"r{i}={uc.reg_read(UC_PPC_REG_0 + i):#x}" for i in (3,4,26,27,28,29,30,31)), flush=True)
+            globals()["_lastnc"] = nc
             print(f"   [{executed / 1e9:.1f}G instr, {_t.time() - t_start:.0f}s] hle calls {nc} pc={pc:#x} hot: " + " ".join(f"{a:#x}:{n}" for a, n in top), flush=True)
         continue
     except UcError as e:

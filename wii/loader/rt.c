@@ -32,7 +32,7 @@ extern void thread_trampoline(void);
 
 /* simulation flag: the PC-side tracer sets this word before starting (no real hardware) */
 #define SIM_MAGIC (*(volatile u32 *)0x80003F00)
-static int sim, bigmem;      /* bigmem: measuring run in the harness with lots of extra memory */
+int sim; static int bigmem;      /* bigmem: measuring run in the harness with lots of extra memory */
 static void backtrace(u32 *fp);
 static void idle_poll(void);
 
@@ -186,7 +186,7 @@ static u32 frmh_make(u32 start, u32 size);
 /* --------------------------------------------------------------------------------------------- */
 /* threads (cooperative, one Wii core for the three Wii U cores)                                */
 /* --------------------------------------------------------------------------------------------- */
-struct ctx { u32 lr, r1, r2, cr, gpr[19], pad; double fpr[18]; };
+struct ctx { u32 lr, r1, r2, cr, gpr[19], pad; double fpr[18]; u32 ps[36]; };   /* ps: paired-single halves of f14-f31 */
 enum { T_FREE, T_READY, T_SUSPENDED, T_WAITING, T_SLEEP, T_DONE };
 struct thr {
 	u32 os;                    /* menu-visible OSThread */
@@ -924,6 +924,7 @@ int rt_main(void)
 	heap_mem1 = 0;
 	exph_add_region(heap_mem2, MEM1_FREE_START, MEM1_FREE_END - MEM1_FREE_START);
 	base_heap[0] = frmh_make(MEM1_FRM_START, MEM1_FRM_END - MEM1_FRM_START);      /* MEM1: frame heap */
+	if (bigmem) base_heap[0] = frmh_make((u32)exph_alloc(heap_mem2, 0x2400000, 64), 0x2400000);   /* like the Wii U's */
 	base_heap[1] = (u32)heap_mem2;                                                  /* MEM2: expanded heap */
 	base_heap[8] = frmh_make((u32)exph_alloc(heap_mem2, 0x00200000, 64), 0x00200000);  /* foreground bucket */
 	sysinfo[0] = 243000000; sysinfo[1] = 0; sysinfo[2] = 729000000;    /* bus clock, core clock */
@@ -980,7 +981,7 @@ int rt_main(void)
 		u32 ad, n = 0;
 		for (ad = H->base; ad < H->base + H->size - 16; ad += 4) {
 			u32 *w = (u32 *)ad;
-			if (w[0] == 0x813c02b0 && w[1] == 0x3d000200 && w[2] == 0x801c02ac && w[3] == 0x3908ff80) {
+			if (!bigmem && w[0] == 0x813c02b0 && w[1] == 0x3d000200 && w[2] == 0x801c02ac && w[3] == 0x3908ff80) {
 				w[0] = 0x3d200040;            /* lis r9, 0x40   -> 4 MB MEM2 */
 				w[1] = 0x3d000030;            /* lis r8, 0x30   -> 3 MB - 0x80 MEM1 (GS ring buffers live here) */
 				n++;
