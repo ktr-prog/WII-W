@@ -1192,11 +1192,12 @@ int rt_main(void)
 			{ 0x80664eec, 0x481c805d, 0x38600000 },     /* (both H.264 decoders) */
 			{ 0x80664f1c, 0x481c802d, 0x38600000 },     /* H.264 (video) work memory not allocated (875 KB): */
 			{ 0x80664f3c, 0x481c800d, 0x38600000 },     /* the menu handles that, no videos here */
-			{ 0x80617374, 0x3c600001, 0x38600400 },     /* 360 per-title boot texture buffers 64 KB -> 1 KB (23 MB; no title boot images) */
-			{ 0x80617400, 0x38603440, 0x38600400 },     /* ... and their 13 KB side buffers -> 1 KB */
+			{ 0x80617374, 0x3c600001, 0x38600040 },     /* 360 per-title boot texture buffers 64 KB -> 108 B (23 MB; no title boot images) */
+			{ 0x80617400, 0x38603440, 0x38600040 },     /* ... and their 13 KB side buffers -> 64 B */
 			{ 0x80617570, 0x3c60002a, 0x3c600001 },     /* boot image decode buffers (TV 2.8 MB, GamePad 1.2 MB) -> 80 KB / 50 KB: */
 			{ 0x8061758c, 0x3c600013, 0x3c600001 },     /* only used when a title starts */
 			{ 0x806176a0, 0x3c60003e, 0x3c600001 },     /* boot image source buffer 3.8 MB -> 39 KB (title start only) */
+			{ 0x80485590, 0x3d200001, 0x39207000 },     /* scene worker thread stacks 64 KB -> 28 KB (x9) */
 			{ 0x8061960c, 0x39600058, 0x39600004 },     /* title icon slots 88 -> 4 (82 KB each; Wii channels show names) */
 			{ 0x8057b16c, 0x4bf9c495, 0x38600000 },     /* Miiverse (Olive) data: not created (39 MB) ... */
 			{ 0x8057b174, 0x4bf9c5b1, 0x60000000 },     /* ... nor started */
