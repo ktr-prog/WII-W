@@ -930,16 +930,16 @@ static const struct { u32 lr, min, div; } heap_fit[] = {
 	{ 0x8057b4ec, 0x40000, 0 },     /* 41 MB OliveHeap (Miiverse) */
 	{ 0x80664d9c, 0x40000, 0 },     /* 10 MB */
 	{ 0x804c6fac, 0x40000, 0 },     /* 8 MB */
-	{ 0x80617534, 0x40000, 0 },     /* 7 MB */
+	{ 0x80617534, 0x30000, 0 },     /* 7 MB BootTexWorkHeap: holds the two shrunk boot image buffers */
 	{ 0x804e0b20, 0x50000, 0 },     /* 6.1 MB, holds the next one */
 	{ 0x804e0b60, 0x40000, 0 },     /* 6.1 MB */
 	{ 0x8057b2f8, 0x40000, 0 },     /* 5 MB */
 	{ 0x8057b3bc, 0x40000, 0 },     /* 5 MB */
 	{ 0x8057b480, 0x40000, 0 },     /* 5 MB */
-	{ 0x80617620, 0x40000, 0 },     /* 3.5 MB */
+	{ 0x80617620, 0x10000, 0 },     /* 3.5 MB */
 	{ 0x8061d048, 0x40000, 0 },     /* 3 MB */
 	{ 0x8061d080, 0x40000, 0 },     /* 2 MB */
-	{ 0x80617664, 0x40000, 0 },     /* 1.65 MB */
+	{ 0x80617664, 0x10000, 0 },     /* 1.65 MB */
 	{ 0x80575d90, 0x20000, 0 },     /* 1 MB x5 */
 };
 static u64 group_create(u32 *a, u32 lr)
@@ -1146,6 +1146,10 @@ int rt_main(void)
 			{ 0x80664eec, 0x481c805d, 0x38600000 },     /* (both H.264 decoders) */
 			{ 0x80664f1c, 0x481c802d, 0x38600000 },     /* H.264 (video) work memory not allocated (875 KB): */
 			{ 0x80664f3c, 0x481c800d, 0x38600000 },     /* the menu handles that, no videos here */
+			{ 0x80617374, 0x3c600001, 0x38600400 },     /* 360 per-title boot texture buffers 64 KB -> 1 KB (23 MB; no title boot images) */
+			{ 0x80617400, 0x38603440, 0x38600400 },     /* ... and their 13 KB side buffers -> 1 KB */
+			{ 0x80617570, 0x3c60002a, 0x3c600001 },     /* boot image decode buffers (TV 2.8 MB, GamePad 1.2 MB) -> 80 KB / 50 KB: */
+			{ 0x8061758c, 0x3c600013, 0x3c600001 },     /* only used when a title starts */
 			{ 0x8061960c, 0x39600058, 0x39600004 },     /* title icon slots 88 -> 4 (82 KB each; Wii channels show names) */
 			{ 0x8057b16c, 0x4bf9c495, 0x38600000 },     /* Miiverse (Olive) data: not created (39 MB) ... */
 			{ 0x8057b174, 0x4bf9c5b1, 0x60000000 },     /* ... nor started */
