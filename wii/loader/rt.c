@@ -92,7 +92,7 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 #define MEM1_FREE_START 0x80C00000u      /* MEM1 behind the menu image: second region of the main heap */
 #define MEM1_FREE_END 0x81300000u
 #define MEM1_FRM_START 0x81300000u       /* MEM1 base heap (frame heap) */
-#define MEM1_FRM_END 0x81780000u
+#define MEM1_FRM_END 0x81700000u
 
 /* expanded heap: first fit, blocks with 16-byte header, kept in a list in address order */
 struct blk { u32 size; u32 used; struct blk *next; u32 pad; };
@@ -797,6 +797,7 @@ static const struct hentry table[] = {
 #include "inflate.c"
 #include "ax.c"
 #include "act.c"
+#include "input.c"
 
 /* rewrite the conditional branch at 'ad' (bc to T) so that taking it yields first:
    ad: b stub ; stub: bc same,+8 ; b ad+4 ; bl OSYieldThread ; b T */
@@ -846,6 +847,7 @@ static hle_fn find_handler(const char *name)
 	if (!f) f = FIND(zlib_table);
 	if (!f) f = FIND(ax_table);
 	if (!f) f = FIND(act_table);
+	if (!f) f = FIND(input_table);
 	return f;
 }
 
@@ -939,6 +941,7 @@ int rt_main(void)
 		for (k = 0; !handler[i] && k < sizeof zlib_table / sizeof zlib_table[0]; k++) if (!scmp(zlib_table[k].name, imp_name(i))) { handler[i] = zlib_table[k].fn; break; }
 		for (k = 0; !handler[i] && k < sizeof ax_table / sizeof ax_table[0]; k++) if (!scmp(ax_table[k].name, imp_name(i))) { handler[i] = ax_table[k].fn; break; }
 		for (k = 0; !handler[i] && k < sizeof act_table / sizeof act_table[0]; k++) if (!scmp(act_table[k].name, imp_name(i))) { handler[i] = act_table[k].fn; break; }
+		for (k = 0; !handler[i] && k < sizeof input_table / sizeof input_table[0]; k++) if (!scmp(input_table[k].name, imp_name(i))) { handler[i] = input_table[k].fn; break; }
 	}
 	for (i = 0; i < H->nd; i++) {
 		u32 *slot = (u32 *)dimp_addr(i);
@@ -998,6 +1001,22 @@ int rt_main(void)
 			if (!bigmem && w[0] == 0x9001000c && w[1] == 0x3c6004b0 && w[2] == 0x93810010) { w[1] = 0x3c600180; n++; }
 		}
 		LOG(n ? "TexHeap resized (75 MB -> 24 MB)" : "!! TexHeap pattern not found");
+	}
+
+	/* Work memory for system libraries we replace with stubs (error viewer 22 MB, software
+	   keyboard 26 MB): they never touch it, so it shrinks to 64 KB. */
+	{
+		static const u32 fix[][3] = {
+			/* the error viewer heap keeps its nominal size: the menu measures it, and nothing allocates from it */
+			{ 0x8067e894, 0x3c600160, 0x3c600001 },     /* erreula: work memory size */
+			{ 0x8076536c, 0x546007ff, 0x3c600001 },     /* swkbd: work memory size ... */
+			{ 0x80765370, 0x39800000, 0x4e800020 },     /* ... and return */
+			/* drmapp's 8 MB heap is used by the menu itself for other things: left alone */
+		};
+		unsigned q, n = 0;
+		for (q = 0; q < sizeof fix / sizeof fix[0]; q++)
+			if (*(u32 *)fix[q][0] == fix[q][1]) { *(u32 *)fix[q][0] = fix[q][2]; n++; }
+		logf_("stub library work memory patches:", 0, 0, n, 2);
 	}
 
 	/* Spin-waits written for three cores: a thread polls flags that other cores' threads clear.

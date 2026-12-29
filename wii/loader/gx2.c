@@ -116,7 +116,8 @@ static void surface_calc(u32 *s)
 }
 
 /* ---- handlers ---- */
-H(GX2Init) { UNUSED; LOG("GX2Init"); gx2_frame_t0 = tb64(); return 0; }
+static void render_init(void);
+H(GX2Init) { UNUSED; LOG("GX2Init"); gx2_frame_t0 = tb64(); render_init(); return 0; }
 H(GX2CalcTVSize)
 {
 	/* (renderMode, surfaceFormat, bufferingMode, *size, *scaleNeeded) */
@@ -145,20 +146,27 @@ H(GX2CalcSurfaceSizeAndAlignment)
 }
 H(GX2CalcColorBufferAuxInfo) { UNUSED; if (a[1]) *(u32 *)a[1] = 0; if (a[2]) *(u32 *)a[2] = 0x800; return 0; }
 H(GX2CalcDepthBufferHiZInfo) { UNUSED; if (a[1]) *(u32 *)a[1] = 0; if (a[2]) *(u32 *)a[2] = 0x800; return 0; }
-H(GX2CalcFetchShaderSizeEx) { UNUSED; return R(a[0] * 16 + 64); }
+/* our fetch "program": 'WFS0', count, then the GX2AttribStream entries (0x20 bytes each) */
+H(GX2CalcFetchShaderSizeEx) { UNUSED; return R(a[0] * 0x20 + 0x40); }
 H(GX2InitFetchShaderEx)
 {
 	/* (fs, buffer, count, attribs, type, tess). GX2FetchShader is 0x20 bytes: type, regs, size,
-	   data, attribCount, numDivisors, divisors[2]. regs holds our pointer to the attribute table. */
-	u32 *fs = (u32 *)a[0];
+	   data, attribCount, numDivisors, divisors[2]. The attribute streams are copied into the
+	   program buffer, so the fetch shader stays valid after the caller's array is gone. */
+	u32 *fs = (u32 *)a[0], *prog = (u32 *)a[1];
 	UNUSED;
 	if (!fs) return 0;
 	mset(fs, 0, 0x20);
 	fs[0] = a[4];
-	fs[1] = a[3];
-	fs[2] = a[2] * 16 + 64;
+	fs[2] = a[2] * 0x20 + 0x40;
 	fs[3] = a[1];
 	fs[4] = a[2];
+	if (prog) {
+		prog[0] = 0x57465330;                  /* "WFS0" */
+		prog[1] = a[2];
+		if (a[3]) mcpy(prog + 16, (void *)a[3], a[2] * 0x20);
+		flush_range((u32)prog, a[2] * 0x20 + 0x40);
+	}
 	return 0;
 }
 H(GX2CalcGeometryShaderInputRingBufferSize) { UNUSED; return R(a[0] << 14); }
@@ -308,6 +316,8 @@ H(GX2GetContextStateDisplayList)
 }
 H(GX2SetContextState) { UNUSED; return 0; }
 
+static u32 f2bits(double d) { float x = (float)d; u32 u; mcpy(&u, &x, 4); return u; }
+
 /* ---- render state ---- */
 static struct {
 	u32 fs, vs, ps;
@@ -318,6 +328,7 @@ static struct {
 	u32 ab[16], absz[16], abstride[16];        /* attribute buffers */
 	u32 blend[8], colorctl[4], depth[8], alphatest[3];
 	u32 cb, viewport[6], scissor[4];
+	u32 polyctl[8];
 } st;
 H(GX2SetFetchShader) { UNUSED; st.fs = a[0]; return 0; }
 H(GX2SetVertexShader) { UNUSED; st.vs = a[0]; return 0; }
@@ -332,10 +343,24 @@ H(GX2SetAttribBuffer) { UNUSED; if (a[0] < 16) { st.absz[a[0]] = a[1]; st.abstri
 H(GX2SetBlendControl) { UNUSED; mcpy(st.blend, a, 32); return 0; }
 H(GX2SetColorControl) { UNUSED; mcpy(st.colorctl, a, 16); return 0; }
 H(GX2SetDepthStencilControl) { UNUSED; mcpy(st.depth, a, 32); return 0; }
-H(GX2SetAlphaTest) { UNUSED; st.alphatest[0] = a[0]; st.alphatest[1] = a[1]; st.alphatest[2] = (u32)0; (void)f; return 0; }
-H(GX2SetColorBuffer) { UNUSED; st.cb = a[0]; return 0; }
+H(GX2SetAlphaTest) { UNUSED; st.alphatest[0] = a[0]; st.alphatest[1] = a[1]; st.alphatest[2] = f2bits(f[0]); return 0; }
+H(GX2SetPolygonControl) { UNUSED; mcpy(st.polyctl, a, 32); return 0; }
+static void rt_note(u32 cb);
+H(GX2SetColorBuffer) { UNUSED; if (a[1] == 0) st.cb = a[0]; rt_note(a[0]); return 0; }
+H(GX2SetViewport) { u32 k; UNUSED; for (k = 0; k < 6; k++) st.viewport[k] = f2bits(f[k]); return 0; }
+H(GX2SetScissor) { UNUSED; mcpy(st.scissor, a, 16); return 0; }
 
 /* harness: dump everything one draw uses, for offline work on the renderer */
+static u32 trace_ev;
+static void ev_name(char *d, const char *kind)
+{
+	char *p = fmt_str(d, "ev");
+	trace_ev++;
+	if (trace_ev < 100) *p++ = '0';
+	if (trace_ev < 10) *p++ = '0';
+	p = fmt_dec(p, (s32)trace_ev);
+	*p++ = '_'; p = fmt_str(p, kind); *p = 0;
+}
 static void sim_dump(const char *name, u32 addr, u32 len)
 {
 	u32 o;
@@ -347,9 +372,10 @@ static void sim_dump(const char *name, u32 addr, u32 len)
 }
 static void dump_draw(u32 n, u32 *a)
 {
-	char d[64], b[96], *p;
+	char d[64], b[96];
 	int k;
-	p = fmt_str(d, "draw"); p = fmt_dec(p, (s32)n); *p = 0;
+	(void)n;
+	ev_name(d, "draw");
 #define DN(x) (fmt_str(fmt_str(fmt_str(b, d), "/"), x), b)
 	sim_dump(DN("args"), (u32)a, 32);
 	sim_dump(DN("vs"), st.vs, 0x134);
@@ -357,7 +383,7 @@ static void dump_draw(u32 n, u32 *a)
 	sim_dump(DN("ps"), st.ps, 0x100);
 	if (st.ps) sim_dump(DN("ps.bin"), *(u32 *)(st.ps + 0xA8), *(u32 *)(st.ps + 0xA4));
 	sim_dump(DN("fs"), st.fs, 0x20);
-	if (st.fs) sim_dump(DN("fs.attr"), *(u32 *)(st.fs + 4), *(u32 *)(st.fs + 16) * 0x24);
+	if (st.fs) sim_dump(DN("fs.bin"), *(u32 *)(st.fs + 12), *(u32 *)(st.fs + 8));
 	sim_dump(DN("vsc"), (u32)st.vsc, sizeof st.vsc);
 	sim_dump(DN("psc"), (u32)st.psc, sizeof st.psc);
 	for (k = 0; k < 4; k++) if (st.ab[k]) { char nm[8] = "ab0"; nm[2] = (char)('0' + k); sim_dump(DN(nm), st.ab[k], st.absz[k]); }
@@ -369,17 +395,51 @@ static void dump_draw(u32 n, u32 *a)
 		sim_dump(DN(nm), *(u32 *)(st.tex[k] + 0x24), *(u32 *)(st.tex[k] + 0x20));
 	}
 	if (a[3] && a[1]) sim_dump(DN("idx"), a[3], a[1] * 4);
+	sim_dump(DN("cb"), st.cb, 0x9C);
+	for (k = 0; k < 8; k++) if (st.samp[k]) { char nm[8] = "samp0"; nm[4] = (char)('0' + k); sim_dump(DN(nm), st.samp[k], 12); }
+	for (k = 2; k < 8; k++) if (st.tex[k]) {
+		char nm[8] = "tex0"; nm[3] = (char)('0' + k);
+		sim_dump(DN(nm), st.tex[k], 0x9C);
+		nm[0] = 'i'; nm[1] = 'm'; nm[2] = 'g';
+		sim_dump(DN(nm), *(u32 *)(st.tex[k] + 0x24), *(u32 *)(st.tex[k] + 0x20));
+	}
+	for (k = 0; k < 16; k++) if (st.vub[k] && st.vubsz[k]) { char nm[8] = "vub00"; nm[3] = (char)('0' + k / 10); nm[4] = (char)('0' + k % 10); sim_dump(DN(nm), st.vub[k], st.vubsz[k]); }
+	for (k = 0; k < 16; k++) if (st.pub[k] && st.pubsz[k]) { char nm[8] = "pub00"; nm[3] = (char)('0' + k / 10); nm[4] = (char)('0' + k % 10); sim_dump(DN(nm), st.pub[k], st.pubsz[k]); }
 #undef DN
 }
 
-/* draws and clears: counted for now */
-H(GX2DrawEx) { UNUSED; gx2_draws++; gx2_draws_frame++; if (gx2_trace) dump_draw(gx2_draws_frame, a); return 0; }
-H(GX2DrawIndexedEx) { UNUSED; gx2_draws++; gx2_draws_frame++; if (gx2_trace) dump_draw(gx2_draws_frame, a); return 0; }
-H(GX2ClearColor) { UNUSED; gx2_clears++; return 0; }
-H(GX2ClearBuffersEx) { UNUSED; gx2_clears++; return 0; }
-H(GX2ClearDepthStencilEx) { UNUSED; return 0; }
+#include "render.c"
 
-static void gx2_present(void) { }
+/* draws and clears */
+H(GX2DrawEx) { UNUSED; gx2_draws++; gx2_draws_frame++; if (gx2_trace) dump_draw(gx2_draws_frame, a); render_draw(a[0], a[1], 0, 0, a[2]); return 0; }
+H(GX2DrawIndexedEx) { UNUSED; gx2_draws++; gx2_draws_frame++; if (gx2_trace) dump_draw(gx2_draws_frame, a); render_draw(a[0], a[1], a[2], a[3], 0); return 0; }
+static void dump_clear(u32 cb, double *f)
+{
+	char d[64], b[96];
+	u32 c[4], k;
+	if (!gx2_trace) return;
+	ev_name(d, "clear");
+	for (k = 0; k < 4; k++) c[k] = f2bits(f[k]);
+	sim_dump(fmt_str(fmt_str(fmt_str(b, d), "/"), "rgba") - 4 ? b : b, (u32)c, 16);
+	sim_dump(fmt_str(fmt_str(fmt_str(b, d), "/"), "cb") - 2 ? b : b, cb, 0x9C);
+}
+H(GX2ClearColor) { UNUSED; gx2_clears++; dump_clear(a[0], f); render_clear(a[0], f, 1, 0, 0); return 0; }
+H(GX2ClearBuffersEx) { UNUSED; gx2_clears++; dump_clear(a[0], f); render_clear(a[0], f, 1, 1, (float)f[4]); return 0; }
+H(GX2CopyColorBufferToScanBuffer)
+{
+	char d[64], b[96];
+	UNUSED;
+	if (a[1] == 4 && a[0]) drc_img = *(u32 *)(a[0] + 0x24);
+	if (gx2_trace) {
+		ev_name(d, a[1] == 1 ? "scantv" : "scandrc");
+		sim_dump(fmt_str(fmt_str(fmt_str(b, d), "/"), "cb") - 2 ? b : b, a[0], 0x9C);
+	}
+	return 0;
+}
+H(GX2ClearDepthStencilEx) { UNUSED; if (rzb) { u16 zz = (u16)(f[0] <= 0 ? 0 : (f[0] >= 1 ? 65535 : f[0] * 65535)); u32 k; for (k = 0; k < FBW * FBH; k++) rzb[k] = zz; } return 0; }
+H(GX2Invalidate) { UNUSED; if (a[1] && a[2]) tex_invalidate(a[1], a[2]); return 0; }
+
+static void gx2_present(void) { render_present(); }
 
 #define GE(n) { #n, h_##n }
 static const struct hentry gx2_table[] = {
@@ -395,7 +455,8 @@ static const struct hentry gx2_table[] = {
 	GE(GX2SetFetchShader), GE(GX2SetVertexShader), GE(GX2SetPixelShader), GE(GX2SetVertexUniformReg),
 	GE(GX2SetPixelUniformReg), GE(GX2SetVertexUniformBlock), GE(GX2SetPixelUniformBlock), GE(GX2SetPixelTexture),
 	GE(GX2SetPixelSampler), GE(GX2SetAttribBuffer), GE(GX2SetBlendControl), GE(GX2SetColorControl),
-	GE(GX2SetDepthStencilControl), GE(GX2SetAlphaTest), GE(GX2SetColorBuffer),
+	GE(GX2SetDepthStencilControl), GE(GX2SetAlphaTest), GE(GX2SetPolygonControl), GE(GX2Invalidate), GE(GX2SetColorBuffer), GE(GX2SetViewport), GE(GX2SetScissor),
+	GE(GX2CopyColorBufferToScanBuffer),
 	GE(GX2SetupContextStateEx), GE(GX2SetupContextState), GE(GX2GetContextStateDisplayList), GE(GX2SetContextState),
 	GE(GX2DrawEx), GE(GX2DrawIndexedEx), GE(GX2ClearColor), GE(GX2ClearBuffersEx), GE(GX2ClearDepthStencilEx),
 };

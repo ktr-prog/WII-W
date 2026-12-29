@@ -1,0 +1,1119 @@
+/*
+ * Renderer, first version: software, into a 640x480 RGBA framebuffer that goes to the TV.
+ *
+ * - Vertex shaders run on the CPU (a Latte microcode interpreter, the same rules as
+ *   tools/r600.py), so every shader the menu uses positions its geometry exactly.
+ * - Pixel shaders are reduced to a recipe: layout panes (texture * C1 + C0), texture times
+ *   vertex colour, or plain texture. Post-processing passes (they sample render targets) and
+ *   render targets smaller than the TV picture are skipped; the GamePad picture is not drawn.
+ * - The 1280x720 picture is drawn anamorphically into 640x480 (16:9 TV).
+ * Hardware rendering through GX replaces the rasterizer later; the vertex path stays.
+ * Included from gx2.c.
+ */
+
+#define FBW 640
+#define FBH 480
+static u32 *rfb;                  /* RGBA8888 */
+static u16 *rzb;                  /* depth 0..65535 */
+
+/* ---------------------------------------------------------------- small float math */
+static float fabsf_(float x) { return x < 0 ? -x : x; }
+static float floorf_(float x) { s32 i = (s32)x; float f = (float)i; return (f > x) ? f - 1.0f : f; }
+static float rsqrtf_(float x)
+{
+	float y;
+	if (x <= 0) return 3.4e38f;
+	__asm__("frsqrte %0,%1" : "=f"(y) : "f"(x));
+	y = y * (1.5f - 0.5f * x * y * y);
+	y = y * (1.5f - 0.5f * x * y * y);
+	return y;
+}
+static float sqrtf_(float x) { return x <= 0 ? 0 : x * rsqrtf_(x); }
+static float exp2f_(float x)
+{
+	s32 i;
+	float f, p;
+	union { float f; u32 u; } v;
+	if (x > 127) return 3.4e38f;
+	if (x < -126) return 0;
+	i = (s32)floorf_(x);
+	f = x - (float)i;
+	p = 1.0f + f * (0.6931472f + f * (0.2402265f + f * (0.0555041f + f * 0.0096181f)));
+	v.u = (u32)(i + 127) << 23;
+	return p * v.f;
+}
+static float log2f_(float x)
+{
+	union { float f; u32 u; } v;
+	float m, e;
+	if (x <= 0) return -3.4e38f;
+	v.f = x;
+	e = (float)((s32)((v.u >> 23) & 255) - 127);
+	v.u = (v.u & 0x007FFFFF) | 0x3F800000;
+	m = v.f;
+	return e + (m - 1.0f) * (1.4426950f - (m - 1.0f) * (0.7213475f - (m - 1.0f) * 0.4808983f * 0.9f));
+}
+static float sinf_(float t)                       /* t in turns (Latte SIN takes radians / 2pi) */
+{
+	float x = t - floorf_(t + 0.5f), x2;              /* -0.5..0.5 turn */
+	x *= 6.2831853f;
+	x2 = x * x;
+	return x * (1 - x2 / 6 * (1 - x2 / 20 * (1 - x2 / 42 * (1 - x2 / 72))));
+}
+static float cosf_(float t) { return sinf_(t + 0.25f); }
+static u32 fu(float f) { union { float f; u32 u; } v; v.f = f; return v.u; }
+static float uf(u32 u) { union { float f; u32 u; } v; v.u = u; return v.f; }
+
+/* ---------------------------------------------------------------- shader decoding */
+enum { CF_ALU, CF_FETCH, CF_EXP, CF_CTRL };
+struct alu {
+	u8 op3, inst, dst, chan, write, clamp, omod, trans, nsrc, last, dst_rel;
+	struct { u16 sel; u8 chan, neg, abs, rel; } s[3];
+};
+struct cfent {
+	u8 type, name, eop, pop;
+	u32 addr, count;
+	u8 kc_bank[2], kc_mode[2];
+	u16 kc_addr[2];
+	u16 g0, ng;                   /* ALU groups: first index into groups[] and count */
+	u8 exp_type, gpr, burst, swz[4];
+	u16 base;
+};
+struct group { u16 first, n; u32 lit[4]; };
+struct fetch { u8 inst, res, src, dst, samp, dsel[4], ssel[4]; };
+struct shader {
+	u32 key;
+	int ncf;
+	struct cfent cf[64];
+	struct alu *alus; int nalu;
+	struct group *groups; int ngroups;
+	struct fetch fe[32]; int nfe;
+	u16 fe_first[64];
+	/* pixel shader recipe */
+	int recipe, tex_res, tex_in, col_in;
+};
+enum { RC_NONE, RC_TEX, RC_TEXMAD, RC_COLOR, RC_TEXCOLOR, RC_CONST };
+
+static const u8 trans_only[0x80] = {
+	[0x61] = 1, [0x62] = 1, [0x63] = 1, [0x64] = 1, [0x65] = 1, [0x66] = 1, [0x67] = 1, [0x68] = 1, [0x69] = 1,
+	[0x6A] = 1, [0x6B] = 1, [0x6C] = 1, [0x6D] = 1, [0x6E] = 1, [0x6F] = 1, [0x73] = 1, [0x74] = 1, [0x75] = 1,
+	[0x76] = 1, [0x77] = 1, [0x78] = 1, [0x79] = 1,
+};
+static int one_src(u32 inst)
+{
+	return inst == 0x19 || (inst >= 0x10 && inst <= 0x18) || (inst >= 0x61 && inst <= 0x6F) || inst == 0x33 ||
+	       inst == 0x79 || inst == 0x77 || inst == 0x78;
+}
+
+#define MAXSH 96
+static struct shader *shcache[MAXSH];
+static int nsh;
+
+static struct shader *shader_get(u32 data, u32 size)
+{
+	struct shader *sh;
+	const u32 *w = (const u32 *)data;
+	u32 nw = size / 4, i;
+	int k;
+	static struct alu alu_pool[24000];
+	static struct group grp_pool[8000];
+	static int alu_used, grp_used;
+	for (k = 0; k < nsh; k++) if (shcache[k]->key == data) return shcache[k];
+	if (!data || !size || nsh >= MAXSH) return 0;
+	sh = (struct shader *)exph_alloc(heap_mem2, sizeof *sh, 32);
+	if (!sh) return 0;
+	mset(sh, 0, sizeof *sh);
+	sh->key = data;
+	sh->alus = &alu_pool[alu_used];
+	sh->groups = &grp_pool[grp_used];
+#define LE(x) __builtin_bswap32(x)
+	for (i = 0; i * 2 + 1 < nw && sh->ncf < 64; i++) {
+		u32 w0 = LE(w[i * 2]), w1 = LE(w[i * 2 + 1]);
+		struct cfent *e = &sh->cf[sh->ncf++];
+		mset(e, 0, sizeof *e);
+		if (((w1 >> 28) & 3) >= 2) {
+			u32 p, end;
+			e->type = CF_ALU;
+			e->name = (u8)((w1 >> 26) & 0xF);
+			e->addr = w0 & 0x3FFFFF;
+			e->count = ((w1 >> 18) & 0x7F) + 1;
+			e->kc_bank[0] = (u8)((w0 >> 22) & 0xF); e->kc_mode[0] = (u8)((w0 >> 30) & 3); e->kc_addr[0] = (u16)((w1 >> 2) & 0xFF);
+			e->kc_bank[1] = (u8)((w0 >> 26) & 0xF); e->kc_mode[1] = (u8)(w1 & 3); e->kc_addr[1] = (u16)((w1 >> 10) & 0xFF);
+			e->g0 = (u16)sh->ngroups;
+			p = e->addr * 2; end = p + e->count * 2;
+			while (p < end && p + 1 < nw && alu_used < 23990 && grp_used < 7990) {
+				struct group *g = &sh->groups[sh->ngroups];
+				int n = 0, uses_lit = 0, maxlit = 0, j;
+				u8 used = 0;
+				g->first = (u16)sh->nalu;
+				for (;;) {
+					u32 a0 = LE(w[p]), a1 = LE(w[p + 1]);
+					struct alu *a = &sh->alus[sh->nalu++];
+					mset(a, 0, sizeof *a);
+					a->last = (u8)(a0 >> 31);
+					a->s[0].sel = (u16)(a0 & 0x1FF); a->s[0].rel = (u8)((a0 >> 9) & 1); a->s[0].chan = (u8)((a0 >> 10) & 3); a->s[0].neg = (u8)((a0 >> 12) & 1);
+					a->s[1].sel = (u16)((a0 >> 13) & 0x1FF); a->s[1].rel = (u8)((a0 >> 22) & 1); a->s[1].chan = (u8)((a0 >> 23) & 3); a->s[1].neg = (u8)((a0 >> 25) & 1);
+					a->op3 = ((a1 >> 15) & 7) != 0;
+					if (a->op3) {
+						a->s[2].sel = (u16)(a1 & 0x1FF); a->s[2].rel = (u8)((a1 >> 9) & 1); a->s[2].chan = (u8)((a1 >> 10) & 3); a->s[2].neg = (u8)((a1 >> 12) & 1);
+						a->inst = (u8)((a1 >> 13) & 0x1F);
+						a->write = 1;
+						a->nsrc = 3;
+					} else {
+						a->s[0].abs = (u8)(a1 & 1); a->s[1].abs = (u8)((a1 >> 1) & 1);
+						a->write = (u8)((a1 >> 4) & 1);
+						a->omod = (u8)((a1 >> 5) & 3);
+						a->inst = (u8)((a1 >> 7) & 0x7F);
+						a->nsrc = one_src(a->inst) ? 1 : 2;
+					}
+					a->dst = (u8)((a1 >> 21) & 0x7F);
+					a->dst_rel = (u8)((a1 >> 28) & 1);
+					a->chan = (u8)((a1 >> 29) & 3);
+					a->clamp = (u8)(a1 >> 31);
+					for (j = 0; j < a->nsrc; j++) if (a->s[j].sel == 253) { uses_lit = 1; if (a->s[j].chan + 1 > maxlit) maxlit = a->s[j].chan + 1; }
+					p += 2; n++;
+					if (a->last || n >= 5 || p + 1 >= nw) break;
+				}
+				g->n = (u16)n;
+				for (j = 0; j < n; j++) { struct alu *a = &sh->alus[g->first + j]; if (!a->op3 && trans_only[a->inst & 0x7F]) a->trans = 1; }
+				for (j = 0; j < n; j++) {
+					struct alu *a = &sh->alus[g->first + j];
+					if (a->trans) continue;
+					if (used & (1 << a->chan)) a->trans = 1; else used |= (u8)(1 << a->chan);
+				}
+				if (uses_lit) {
+					for (j = 0; j < 4; j++) g->lit[j] = p + (u32)j < nw ? LE(w[p + j]) : 0;
+					p += maxlit <= 2 ? 2 : 4;
+				}
+				sh->ngroups++;
+			}
+			e->ng = (u16)(sh->ngroups - e->g0);
+		} else {
+			u32 inst = (w1 >> 23) & 0x7F;
+			e->name = (u8)inst;
+			e->eop = (u8)((w1 >> 21) & 1);
+			if (inst == 39 || inst == 40) {
+				e->type = CF_EXP;
+				e->base = (u16)(w0 & 0x1FFF);
+				e->exp_type = (u8)((w0 >> 13) & 3);
+				e->gpr = (u8)((w0 >> 15) & 0x7F);
+				for (k = 0; k < 4; k++) e->swz[k] = (u8)((w1 >> (3 * k)) & 7);
+				e->burst = (u8)(((w1 >> 17) & 0xF) + 1);
+			} else if (inst == 1 || inst == 2 || inst == 3) {
+				u32 c, p;
+				e->type = CF_FETCH;
+				e->addr = w0;
+				e->count = (((w1 >> 10) & 7) | (((w1 >> 19) & 1) << 3)) + 1;
+				sh->fe_first[sh->ncf - 1] = (u16)sh->nfe;
+				p = w0 * 2;
+				for (c = 0; c < e->count && sh->nfe < 32 && p + 4 * c + 2 < nw; c++) {
+					u32 f0 = LE(w[p + 4 * c]), f1 = LE(w[p + 4 * c + 1]), f2 = LE(w[p + 4 * c + 2]);
+					struct fetch *f = &sh->fe[sh->nfe++];
+					f->inst = (u8)(f0 & 0x1F); f->res = (u8)((f0 >> 8) & 0xFF); f->src = (u8)((f0 >> 16) & 0x7F);
+					f->dst = (u8)(f1 & 0x7F); f->samp = (u8)((f2 >> 15) & 0x1F);
+					for (k = 0; k < 4; k++) { f->dsel[k] = (u8)((f1 >> (9 + 3 * k)) & 7); f->ssel[k] = (u8)((f2 >> (20 + 3 * k)) & 7); }
+				}
+			} else {
+				e->type = CF_CTRL;
+				e->addr = w0;
+				e->pop = (u8)(w1 & 7);
+			}
+		}
+		if (e->eop) break;
+	}
+	alu_used += sh->nalu;
+	grp_used += sh->ngroups;
+	shcache[nsh++] = sh;
+	return sh;
+}
+
+/* ---------------------------------------------------------------- interpreter */
+#define NREG 128
+struct vmstate {
+	float R[NREG][4];
+	float PV[4], PS;
+	const float *C;                   /* uniform registers (256 vec4, big-endian words already as floats) */
+	const u32 *blk[16]; u32 blklen[16];
+	float exp_pos[4], exp_par[16][4];
+	u32 par_written;
+	int ar;
+};
+
+static float bswapf(u32 le) { return uf(__builtin_bswap32(le)); }
+
+static float vm_src(struct vmstate *m, const struct alu *a, int k, const struct group *g, const struct cfent *e)
+{
+	u32 sel = a->s[k].sel;
+	float v;
+	if (sel < 128) v = m->R[(sel + (a->s[k].rel ? m->ar : 0)) & (NREG - 1)][a->s[k].chan];
+	else if (sel < 192) {
+		int bank = sel < 160 ? 0 : 1;
+		u32 b = e->kc_bank[bank], row = e->kc_addr[bank] * 16u + ((sel - 128) & 31) + (a->s[k].rel ? (u32)m->ar : 0);
+		v = (m->blk[b] && row * 4 + 3 < m->blklen[b]) ? bswapf(m->blk[b][row * 4 + a->s[k].chan]) : 0.0f;
+	} else if (sel == 248) v = 0;
+	else if (sel == 249) v = 1;
+	else if (sel == 250) v = uf(1);
+	else if (sel == 251) v = uf(0xFFFFFFFF);
+	else if (sel == 252) v = 0.5f;
+	else if (sel == 253) v = uf(g->lit[a->s[k].chan]);
+	else if (sel == 254) v = m->PV[a->s[k].chan];
+	else if (sel == 255) v = m->PS;
+	else if (sel >= 256) { u32 i = sel - 256 + (a->s[k].rel ? (u32)m->ar : 0); v = i < 256 ? m->C[i * 4 + a->s[k].chan] : 0; }
+	else v = 0;
+	if (a->s[k].abs) v = fabsf_(v);
+	if (a->s[k].neg) v = -v;
+	return v;
+}
+
+static float vm_op(struct vmstate *m, const struct alu *a, const float *s, float dot, int *pred)
+{
+	float x = s[0], y = s[1], z = s[2];
+	u32 xi = fu(x), yi = fu(y);
+	if (a->op3) {
+		switch (a->inst) {
+		case 0x10: case 0x14: return x * y + z;
+		case 0x11: return (x * y + z) * 2;
+		case 0x12: return (x * y + z) * 4;
+		case 0x13: return (x * y + z) * 0.5f;
+		case 0x18: return x == 0 ? y : z;
+		case 0x19: return x > 0 ? y : z;
+		case 0x1A: return x >= 0 ? y : z;
+		case 0x1C: return xi == 0 ? y : z;
+		case 0x1D: return (s32)xi > 0 ? y : z;
+		case 0x1E: return (s32)xi >= 0 ? y : z;
+		case 0x0C: return x * y;
+		}
+		return 0;
+	}
+	switch (a->inst) {
+	case 0x00: return x + y;
+	case 0x01: return (x == 0 || y == 0) ? 0 : x * y;
+	case 0x02: return x * y;
+	case 0x03: case 0x05: return x > y ? x : y;
+	case 0x04: case 0x06: return x < y ? x : y;
+	case 0x08: return x == y ? 1.0f : 0.0f;
+	case 0x09: return x > y ? 1.0f : 0.0f;
+	case 0x0A: return x >= y ? 1.0f : 0.0f;
+	case 0x0B: return x != y ? 1.0f : 0.0f;
+	case 0x0C: return uf(x == y ? 0xFFFFFFFF : 0);
+	case 0x0D: return uf(x > y ? 0xFFFFFFFF : 0);
+	case 0x0E: return uf(x >= y ? 0xFFFFFFFF : 0);
+	case 0x0F: return uf(x != y ? 0xFFFFFFFF : 0);
+	case 0x10: return x - floorf_(x);
+	case 0x11: return (float)(s32)x;
+	case 0x12: { float f = floorf_(x); return f == x ? f : f + 1; }
+	case 0x13: return floorf_(x + 0.5f);
+	case 0x14: return floorf_(x);
+	case 0x15: case 0x16: m->ar = (s32)floorf_(x); return x;
+	case 0x18: m->ar = (s32)xi; return x;
+	case 0x19: case 0x1A: return x;
+	case 0x20: *pred = x == y; return *pred ? 1.0f : 0.0f;
+	case 0x21: *pred = x > y; return *pred ? 1.0f : 0.0f;
+	case 0x22: *pred = x >= y; return *pred ? 1.0f : 0.0f;
+	case 0x23: *pred = x != y; return *pred ? 1.0f : 0.0f;
+	case 0x42: *pred = xi == yi; return 0;
+	case 0x43: *pred = (s32)xi > (s32)yi; return 0;
+	case 0x44: *pred = (s32)xi >= (s32)yi; return 0;
+	case 0x45: *pred = xi != yi; return 0;
+	case 0x30: return uf(xi & yi);
+	case 0x31: return uf(xi | yi);
+	case 0x32: return uf(xi ^ yi);
+	case 0x33: return uf(~xi);
+	case 0x34: return uf(xi + yi);
+	case 0x35: return uf(xi - yi);
+	case 0x36: return uf((s32)xi > (s32)yi ? xi : yi);
+	case 0x37: return uf((s32)xi < (s32)yi ? xi : yi);
+	case 0x38: return uf(xi > yi ? xi : yi);
+	case 0x39: return uf(xi < yi ? xi : yi);
+	case 0x3A: return uf(xi == yi ? 0xFFFFFFFF : 0);
+	case 0x3B: return uf((s32)xi > (s32)yi ? 0xFFFFFFFF : 0);
+	case 0x3C: return uf((s32)xi >= (s32)yi ? 0xFFFFFFFF : 0);
+	case 0x3D: return uf(xi != yi ? 0xFFFFFFFF : 0);
+	case 0x3E: return uf(xi > yi ? 0xFFFFFFFF : 0);
+	case 0x3F: return uf(xi >= yi ? 0xFFFFFFFF : 0);
+	case 0x50: case 0x51: return dot;
+	case 0x61: return exp2f_(x);
+	case 0x62: case 0x63: return log2f_(x);
+	case 0x64: case 0x65: case 0x66: return x != 0 ? 1.0f / x : 3.4e38f;
+	case 0x67: case 0x68: case 0x69: return rsqrtf_(x);
+	case 0x6A: return sqrtf_(x);
+	case 0x6B: return uf((u32)(s32)x);
+	case 0x6C: return (float)(s32)xi;
+	case 0x6D: return (float)xi;
+	case 0x6E: return sinf_(x);
+	case 0x6F: return cosf_(x);
+	case 0x70: return uf((u32)((s32)xi >> (yi & 31)));
+	case 0x71: return uf(xi >> (yi & 31));
+	case 0x72: return uf(xi << (yi & 31));
+	case 0x73: case 0x75: return uf(xi * yi);
+	case 0x79: return uf(x <= 0 ? 0 : (u32)x);
+	}
+	return 0;
+}
+
+/* run a vertex shader; fetches are not used in vertex shaders here (CALL_FS supplied inputs) */
+static void vm_run(struct vmstate *m, const struct shader *sh)
+{
+	int pc = 0, steps = 0, sp = 0;
+	u8 stack[32];
+	int active = 1;
+	m->par_written = 0;
+	while (pc < sh->ncf && steps++ < 2000) {
+		const struct cfent *e = &sh->cf[pc];
+		int nxt = pc + 1, k;
+		if (e->type == CF_ALU) {
+			int pred = -1;
+			if (e->name == 9 && sp < 32) stack[sp++] = (u8)active;        /* ALU_PUSH_BEFORE */
+			if (active) {
+				int gi;
+				for (gi = 0; gi < e->ng; gi++) {
+					const struct group *g = &sh->groups[e->g0 + gi];
+					float vals[5][3], res[5], dot = 0, pv[4], ps;
+					int j, n = g->n;
+					for (j = 0; j < n; j++) {
+						const struct alu *a = &sh->alus[g->first + j];
+						for (k = 0; k < a->nsrc; k++) vals[j][k] = vm_src(m, a, k, g, e);
+						for (; k < 3; k++) vals[j][k] = 0;
+						if (!a->op3 && (a->inst == 0x50 || a->inst == 0x51) && !a->trans) dot += vals[j][0] * vals[j][1];
+					}
+					pv[0] = m->PV[0]; pv[1] = m->PV[1]; pv[2] = m->PV[2]; pv[3] = m->PV[3]; ps = m->PS;
+					for (j = 0; j < n; j++) {
+						const struct alu *a = &sh->alus[g->first + j];
+						float r = vm_op(m, a, vals[j], dot, &pred);
+						if (a->omod == 1) r *= 2; else if (a->omod == 2) r *= 4; else if (a->omod == 3) r *= 0.5f;
+						if (a->clamp) r = r < 0 ? 0 : (r > 1 ? 1 : (r == r ? r : 0));
+						res[j] = r;
+						if (a->trans) ps = r; else pv[a->chan] = r;
+					}
+					for (j = 0; j < n; j++) {
+						const struct alu *a = &sh->alus[g->first + j];
+						if (a->write) m->R[(a->dst + (a->dst_rel ? m->ar : 0)) & (NREG - 1)][a->chan] = res[j];
+					}
+					m->PV[0] = pv[0]; m->PV[1] = pv[1]; m->PV[2] = pv[2]; m->PV[3] = pv[3]; m->PS = ps;
+				}
+				if (pred >= 0) active = pred;
+			}
+			if (e->name == 10) active = sp ? stack[--sp] : 1;                /* ALU_POP_AFTER */
+			else if (e->name == 11) { if (sp) sp--; active = sp ? stack[--sp] : 1; }
+		} else if (e->type == CF_EXP) {
+			if (active) for (k = 0; k < e->burst; k++) {
+				const float *g = m->R[(e->gpr + k) & (NREG - 1)];
+				float out[4];
+				int c;
+				for (c = 0; c < 4; c++) { u8 s = e->swz[c]; out[c] = s < 4 ? g[s] : (s == 5 ? 1.0f : 0.0f); }
+				if (e->exp_type == 1 && e->base + k == 60) { m->exp_pos[0] = out[0]; m->exp_pos[1] = out[1]; m->exp_pos[2] = out[2]; m->exp_pos[3] = out[3]; }
+				else if (e->exp_type == 2 && e->base + k < 16) { mcpy(m->exp_par[e->base + k], out, 16); m->par_written |= 1u << (e->base + k); }
+			}
+		} else if (e->type == CF_CTRL) {
+			int pop = e->pop;
+			switch (e->name) {
+			case 10:                                                         /* JUMP */
+				if (!active) { while (pop--) active = sp ? stack[--sp] : 1; nxt = (int)e->addr; }
+				break;
+			case 13: {                                                       /* ELSE */
+				int parent = sp ? stack[sp - 1] : 1;
+				active = parent && !active;
+				if (!active) { while (pop--) active = sp ? stack[--sp] : 1; nxt = (int)e->addr; }
+				break; }
+			case 14:                                                         /* POP */
+				if (!pop) pop = 1;
+				while (pop--) active = sp ? stack[--sp] : 1;
+				break;
+			case 11: if (sp < 32) stack[sp++] = (u8)active; break;           /* PUSH */
+			}
+		}
+		if (e->eop) break;
+		pc = nxt;
+	}
+}
+
+/* pixel shader recipe: look at what the export depends on */
+static void ps_classify(struct shader *sh)
+{
+	int k;
+	const struct fetch *tex = 0;
+	sh->recipe = RC_CONST;
+	for (k = 0; k < sh->nfe; k++) if (sh->fe[k].inst >= 0x10 && sh->fe[k].inst <= 0x1C) { tex = &sh->fe[k]; break; }
+	if (tex) {
+		sh->tex_res = tex->res;
+		sh->tex_in = tex->src;
+		sh->recipe = RC_TEX;
+		/* layout panes: R1 = tex * C1 + C0 (four MULADDs on the sampled register) */
+		for (k = 0; k < sh->nalu; k++) {
+			const struct alu *a = &sh->alus[k];
+			if (a->op3 && a->inst == 0x10 && a->s[0].sel == tex->dst && a->s[1].sel >= 256 && a->s[2].sel >= 256) { sh->recipe = RC_TEXMAD; break; }
+			if (!a->op3 && a->inst == 0x01 && a->s[0].sel == tex->dst && a->s[1].sel < 16 && a->s[1].sel != tex->dst) { sh->recipe = RC_TEXCOLOR; sh->col_in = a->s[1].sel; break; }
+		}
+	} else {
+		for (k = 0; k < sh->ncf; k++) if (sh->cf[k].type == CF_EXP && sh->cf[k].exp_type == 0) { sh->col_in = sh->cf[k].gpr; break; }
+		sh->recipe = RC_COLOR;
+	}
+}
+
+/* ---------------------------------------------------------------- textures */
+struct tex {
+	u32 key, w, h, fmt;           /* key: image address */
+	u32 *px;                      /* RGBA8888, w*h */
+	u32 bytes;
+};
+#define MAXTEX 160
+static struct tex texc[MAXTEX];
+static int ntex;
+static u32 tex_bytes, tex_budget = 12u << 20;
+
+static void tex_flush_all(void)
+{
+	int k;
+	for (k = 0; k < ntex; k++) if (texc[k].px) exph_free(heap_mem2, texc[k].px);
+	ntex = 0; tex_bytes = 0;
+}
+static void tex_invalidate(u32 a, u32 n)
+{
+	int k;
+	for (k = 0; k < ntex; k++) if (texc[k].key + 1 > a && texc[k].key < a + n) { if (texc[k].px) exph_free(heap_mem2, texc[k].px); tex_bytes -= texc[k].bytes; texc[k] = texc[--ntex]; k--; }
+}
+
+static u32 rgba(u32 r, u32 g, u32 b, u32 a) { return (r << 24) | (g << 16) | (b << 8) | a; }
+static u32 c565(u32 c) { u32 r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31; return rgba(r * 255 / 31, g * 255 / 63, b * 255 / 31, 255); }
+
+/* GX tiled -> linear for the WIIT formats */
+static void decode_wiit(const u8 *p, u32 w, u32 h, u32 fmt, u32 flags, u32 *out)
+{
+	u32 x, y;
+	if (fmt == 14) {                                                         /* CMPR */
+		u32 W = (w + 7) & ~7u, tx, ty, s, k;
+		const u8 *b = p;
+		for (ty = 0; ty < (h + 7) / 8; ty++) for (tx = 0; tx < W / 8; tx++) for (s = 0; s < 4; s++, b += 8) {
+			u32 c0 = (b[0] << 8) | b[1], c1 = (b[2] << 8) | b[3], pal[4], bits = ((u32)b[4] << 24) | ((u32)b[5] << 16) | ((u32)b[6] << 8) | b[7];
+			u32 p0 = c565(c0), p1 = c565(c1), ch;
+			pal[0] = p0; pal[1] = p1;
+			pal[2] = pal[3] = 0;
+			for (ch = 0; ch < 3; ch++) {
+				u32 sh = 24 - 8 * ch, a0 = (p0 >> sh) & 255, a1 = (p1 >> sh) & 255;
+				if (c0 > c1) { pal[2] |= ((2 * a0 + a1) / 3) << sh; pal[3] |= ((a0 + 2 * a1) / 3) << sh; }
+				else pal[2] |= ((a0 + a1) / 2) << sh;
+			}
+			pal[2] |= 255; if (c0 > c1) pal[3] |= 255;
+			for (k = 0; k < 16; k++) {
+				u32 px = tx * 8 + (s & 1) * 4 + (k & 3), py = ty * 8 + (s >> 1) * 4 + (k >> 2);
+				if (px < w && py < h) out[py * w + px] = pal[(bits >> (30 - 2 * k)) & 3];
+			}
+		}
+		return;
+	}
+	{
+		u32 tw = (fmt == 1 || fmt == 2) ? 8 : 4, th = 4, bpp = (fmt == 1 || fmt == 2) ? 1 : (fmt == 6 ? 4 : 2);
+		u32 W = (w + tw - 1) / tw * tw;
+		for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+			u32 tile = (y / th) * (W / tw) + x / tw, in = (y % th) * tw + x % tw, c;
+			if (fmt == 6) {                                                  /* RGBA8: AR block, GB block */
+				const u8 *t = p + tile * 64;
+				c = rgba(t[in * 2 + 1], t[32 + in * 2], t[32 + in * 2 + 1], t[in * 2]);
+			} else if (bpp == 1) {
+				u8 v = p[tile * 32 + in];
+				if (fmt == 1) c = (flags & 1) ? rgba(255, 255, 255, v) : rgba(v, v, v, 255);
+				else { u32 l = (v & 15) * 17, a = (v >> 4) * 17; c = rgba(l, l, l, a); }
+			} else {
+				const u8 *t = p + tile * 32 + in * 2;
+				u32 v = (t[0] << 8) | t[1];
+				if (fmt == 3) c = rgba(t[1], t[1], t[1], t[0]);
+				else if (fmt == 4) c = c565(v);
+				else if (v & 0x8000) c = rgba(((v >> 10) & 31) * 255 / 31, ((v >> 5) & 31) * 255 / 31, (v & 31) * 255 / 31, 255);
+				else c = rgba(((v >> 8) & 15) * 17, ((v >> 4) & 15) * 17, (v & 15) * 17, ((v >> 12) & 7) * 255 / 7);
+			}
+			out[y * w + x] = c;
+		}
+	}
+}
+
+/* GX2 tiling (AddrLib, thin1): element address */
+static u32 gx2_pix_index(u32 x, u32 y, u32 bpp)
+{
+	u32 x0 = x & 1, x1 = (x >> 1) & 1, x2 = (x >> 2) & 1, y0 = y & 1, y1 = (y >> 1) & 1, y2 = (y >> 2) & 1, b[6];
+	if (bpp == 8) { b[0] = x0; b[1] = x1; b[2] = x2; b[3] = y1; b[4] = y0; b[5] = y2; }
+	else if (bpp == 16) { b[0] = x0; b[1] = x1; b[2] = x2; b[3] = y0; b[4] = y1; b[5] = y2; }
+	else if (bpp == 64) { b[0] = x0; b[1] = y0; b[2] = x1; b[3] = x2; b[4] = y1; b[5] = y2; }
+	else if (bpp == 128) { b[0] = y0; b[1] = x0; b[2] = x1; b[3] = x2; b[4] = y1; b[5] = y2; }
+	else { b[0] = x0; b[1] = x1; b[2] = y0; b[3] = x2; b[4] = y1; b[5] = y2; }
+	return b[0] | (b[1] << 1) | (b[2] << 2) | (b[3] << 3) | (b[4] << 4) | (b[5] << 5);
+}
+static u32 gx2_addr(u32 x, u32 y, u32 bpp, u32 pitch, u32 tile, u32 swz)
+{
+	if (tile == 4) {
+		u32 elem = (bpp * gx2_pix_index(x, y, bpp)) >> 3, pipe = ((y >> 3) ^ (x >> 3)) & 1;
+		u32 bank = (((y >> 5) ^ (x >> 3)) & 1) | ((((y >> 4) ^ (x >> 4)) & 1) << 1);
+		u32 bp = ((pipe + 2 * bank) ^ ((swz & 1) + 2 * ((swz >> 1) & 3))) & 7, mtb, moff, total;
+		pipe = bp & 1; bank = bp >> 1;
+		mtb = (bpp * 16 * 32 + 7) >> 3;
+		moff = ((x / 32) + (pitch / 32) * (y / 16)) * mtb;
+		total = elem + (moff >> 3);
+		return (bank << 9) | (pipe << 8) | (total & 255) | ((total & ~255u) << 3);
+	}
+	if (tile == 2 || tile == 3) return (64 * bpp / 8) * ((x / 8) + (y / 8) * (pitch / 8)) + ((bpp * gx2_pix_index(x, y, bpp)) >> 3);
+	return (y * pitch + x) * (bpp / 8);
+}
+
+static void bc_block(const u8 *b, u32 kind, u32 *out16)       /* kind: 1 BC1, 3 BC3, 4 BC4, 5 BC5 (little-endian GPU data) */
+{
+	u32 k;
+	if (kind == 4 || kind == 5) {
+		u32 j;
+		for (j = 0; j < (kind == 5 ? 2u : 1u); j++) {
+			const u8 *c = b + 8 * j;
+			u32 a0 = c[0], a1 = c[1], pal[8], bits_lo = c[2] | (c[3] << 8) | (c[4] << 16), bits_hi = c[5] | (c[6] << 8) | (c[7] << 16);
+			pal[0] = a0; pal[1] = a1;
+			if (a0 > a1) for (k = 0; k < 6; k++) pal[2 + k] = ((6 - k) * a0 + (k + 1) * a1) / 7;
+			else { for (k = 0; k < 4; k++) pal[2 + k] = ((4 - k) * a0 + (k + 1) * a1) / 5; pal[6] = 0; pal[7] = 255; }
+			for (k = 0; k < 16; k++) {
+				u32 idx = k < 8 ? (bits_lo >> (3 * k)) & 7 : (bits_hi >> (3 * (k - 8))) & 7, v = pal[idx];
+				if (kind == 4) out16[k] = rgba(v, v, v, 255);
+				else if (j == 0) out16[k] = rgba(v, v, v, 255);
+				else out16[k] = (out16[k] & 0xFFFFFF00) | v;
+			}
+		}
+		return;
+	}
+	{
+		const u8 *c = b + (kind == 3 ? 8 : 0);
+		u32 c0 = c[0] | (c[1] << 8), c1 = c[2] | (c[3] << 8), bits = c[4] | (c[5] << 8) | (c[6] << 16) | ((u32)c[7] << 24), pal[4], p0 = c565(c0), p1 = c565(c1), ch;
+		pal[0] = p0; pal[1] = p1; pal[2] = pal[3] = 0;
+		for (ch = 0; ch < 3; ch++) {
+			u32 sh = 24 - 8 * ch, a0 = (p0 >> sh) & 255, a1 = (p1 >> sh) & 255;
+			if (c0 > c1 || kind == 3) { pal[2] |= ((2 * a0 + a1) / 3) << sh; pal[3] |= ((a0 + 2 * a1) / 3) << sh; }
+			else pal[2] |= ((a0 + a1) / 2) << sh;
+		}
+		pal[2] |= 255; if (c0 > c1 || kind == 3) pal[3] |= 255;
+		for (k = 0; k < 16; k++) out16[k] = pal[(bits >> (2 * k)) & 3];
+		if (kind == 3) {
+			u32 a0 = b[0], a1 = b[1], apal[8], lo = b[2] | (b[3] << 8) | (b[4] << 16), hi = b[5] | (b[6] << 8) | (b[7] << 16);
+			apal[0] = a0; apal[1] = a1;
+			if (a0 > a1) for (ch = 0; ch < 6; ch++) apal[2 + ch] = ((6 - ch) * a0 + (ch + 1) * a1) / 7;
+			else { for (ch = 0; ch < 4; ch++) apal[2 + ch] = ((4 - ch) * a0 + (ch + 1) * a1) / 5; apal[6] = 0; apal[7] = 255; }
+			for (k = 0; k < 16; k++) out16[k] = (out16[k] & 0xFFFFFF00) | apal[k < 8 ? (lo >> (3 * k)) & 7 : (hi >> (3 * (k - 8))) & 7];
+		}
+	}
+}
+
+/* GX2Texture: surface (dim, w, h, depth, mips, format, aa, use, imageSize, image, mipSize, mipmaps,
+   tileMode, swizzle, alignment, pitch, ...) @0, compSel @0x84 */
+static struct tex *tex_get(u32 t)
+{
+	u32 *s = (u32 *)t, w, h, fmt, img, k;
+	struct tex *e;
+	if (!t) return 0;
+	w = s[1]; h = s[2]; fmt = s[5]; img = s[9];
+	if (!img || !w || !h || w > 4096 || h > 4096) return 0;
+	for (k = 0; k < (u32)ntex; k++) if (texc[k].key == img && texc[k].fmt == fmt) return &texc[k];
+	if (ntex >= MAXTEX) tex_flush_all();
+	if (*(u32 *)img == 0x57494954) { w = *(u16 *)(img + 4); h = *(u16 *)(img + 6); }       /* "WIIT": our converted data */
+	else if (w * h > 512 * 512) {                                            /* big GPU textures: sample a reduced copy */
+		while (w * h > 512 * 512) { w = (w + 1) / 2; h = (h + 1) / 2; }
+	}
+	if (tex_bytes + w * h * 4 > tex_budget) tex_flush_all();
+	e = &texc[ntex];
+	e->px = (u32 *)exph_alloc(heap_mem2, w * h * 4, 32);
+	if (!e->px) { tex_flush_all(); e = &texc[0]; e->px = (u32 *)exph_alloc(heap_mem2, w * h * 4, 32); if (!e->px) return 0; }
+	ntex++;
+	e->key = img; e->w = w; e->h = h; e->fmt = fmt; e->bytes = w * h * 4; tex_bytes += e->bytes;
+	if (*(u32 *)img == 0x57494954) {
+		decode_wiit((const u8 *)img + 32, w, h, *(u8 *)(img + 8), *(u8 *)(img + 9), e->px);
+	} else {
+		u32 f = fmt & 0x3F, tile = s[12], swz = (s[13] >> 8) & 7, pitch = s[15], sw = s[1], sh = s[2], x, y;
+		u32 block = (f >= 0x31 && f <= 0x35), bpp;
+		u8 comp[4];
+		const u8 *d = (const u8 *)img;
+		comp[0] = *(u8 *)(t + 0x84); comp[1] = *(u8 *)(t + 0x85); comp[2] = *(u8 *)(t + 0x86); comp[3] = *(u8 *)(t + 0x87);
+		bpp = block ? ((f == 0x31 || f == 0x34) ? 64 : 128) : (f == 0x01 ? 8 : (f == 0x07 || f == 0x08 || f == 0x05 ? 16 : 32));
+		for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+			u32 sx = x * sw / w, sy = y * sh / h, c, v[4], i;
+			if (block) {
+				u32 blk[16];
+				bc_block(d + gx2_addr(sx / 4, sy / 4, bpp, pitch, tile, swz), f == 0x31 ? 1 : (f == 0x33 || f == 0x32 ? 3 : (f == 0x34 ? 4 : 5)), blk);
+				c = blk[(sy & 3) * 4 + (sx & 3)];
+			} else {
+				const u8 *q = d + gx2_addr(sx, sy, bpp, pitch, tile, swz);
+				if (bpp == 8) c = rgba(q[0], 0, 0, 255);
+				else if (f == 0x07) c = rgba(q[0], q[1], 0, 255);
+				else if (f == 0x08) c = c565(q[0] | (q[1] << 8));
+				else if (bpp == 16) c = rgba(q[0], q[1], 0, 255);
+				else c = rgba(q[0], q[1], q[2], q[3]);                       /* RGBA8, byte order R G B A */
+			}
+			v[0] = c >> 24; v[1] = (c >> 16) & 255; v[2] = (c >> 8) & 255; v[3] = c & 255;
+			{
+				u32 o[4];
+				for (i = 0; i < 4; i++) o[i] = comp[i] < 4 ? v[comp[i]] : (comp[i] == 5 ? 255 : 0);
+				e->px[y * w + x] = rgba(o[0], o[1], o[2], o[3]);
+			}
+		}
+	}
+	return e;
+}
+
+static u32 tex_sample(const struct tex *t, float u, float v, int wrap)
+{
+	float fx = u * (float)t->w - 0.5f, fy = v * (float)t->h - 0.5f;
+	s32 x0 = (s32)floorf_(fx), y0 = (s32)floorf_(fy), x1, y1, k;
+	u32 ax = (u32)((fx - (float)x0) * 256), ay = (u32)((fy - (float)y0) * 256), c00, c01, c10, c11, out = 0;
+	s32 W = (s32)t->w, Hh = (s32)t->h;
+	if (wrap) { x0 %= W; if (x0 < 0) x0 += W; y0 %= Hh; if (y0 < 0) y0 += Hh; x1 = (x0 + 1) % W; y1 = (y0 + 1) % Hh; }
+	else { x1 = x0 + 1; y1 = y0 + 1; if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 >= W) x1 = W - 1; if (y1 >= Hh) y1 = Hh - 1; if (x0 >= W) x0 = W - 1; if (y0 >= Hh) y0 = Hh - 1; if (x1 < 0) x1 = 0; if (y1 < 0) y1 = 0; }
+	c00 = t->px[y0 * W + x0]; c01 = t->px[y0 * W + x1]; c10 = t->px[y1 * W + x0]; c11 = t->px[y1 * W + x1];
+	for (k = 0; k < 32; k += 8) {
+		u32 a = (c00 >> k) & 255, b = (c01 >> k) & 255, c = (c10 >> k) & 255, d = (c11 >> k) & 255;
+		u32 top = a * (256 - ax) + b * ax, bot = c * (256 - ax) + d * ax;
+		out |= (((top * (256 - ay) + bot * ay) >> 16) & 255) << k;
+	}
+	return out;
+}
+
+/* ---------------------------------------------------------------- render targets */
+static u32 rt_img[128];
+static int nrt;
+static u32 drc_img;               /* image of the GamePad scan source (not drawn) */
+static void rt_note(u32 cb)
+{
+	int k;
+	u32 img;
+	if (!cb) return;
+	img = *(u32 *)(cb + 0x24);
+	for (k = 0; k < nrt; k++) if (rt_img[k] == img) return;
+	if (nrt < 128) rt_img[nrt++] = img;
+}
+static int is_rt(u32 img) { int k; for (k = 0; k < nrt; k++) if (rt_img[k] == img) return 1; return 0; }
+
+/* draws that go to the picture: full-size colour targets, not the GamePad's */
+static int target_drawn(u32 cb)
+{
+	u32 w, h, img;
+	if (!cb || !rfb) return 0;
+	w = *(u32 *)(cb + 4); h = *(u32 *)(cb + 8); img = *(u32 *)(cb + 0x24);
+	if (img == drc_img) return 0;
+	return w >= 1280 && h >= 720 && w <= 1920 && h <= 1080;
+}
+
+static void render_init(void)
+{
+	if (rfb) return;
+	rfb = (u32 *)exph_alloc(heap_mem2, FBW * FBH * 4, 32);
+	rzb = (u16 *)exph_alloc(heap_mem2, FBW * FBH * 2, 32);
+	if (rfb) mset(rfb, 0, FBW * FBH * 4);
+	if (rzb) mset(rzb, 0xFF, FBW * FBH * 2);
+}
+static void render_clear(u32 cb, double *f, int color, int depth, float z)
+{
+	u32 k, c;
+	if (!target_drawn(cb)) return;
+	if (color) {
+		float v[4];
+		for (k = 0; k < 4; k++) { v[k] = (float)f[k]; if (v[k] < 0) v[k] = 0; if (v[k] > 1) v[k] = 1; }
+		c = rgba((u32)(v[0] * 255), (u32)(v[1] * 255), (u32)(v[2] * 255), (u32)(v[3] * 255));
+		for (k = 0; k < FBW * FBH; k++) rfb[k] = c;
+	}
+	if (depth && rzb) { u16 zz = (u16)(z <= 0 ? 0 : (z >= 1 ? 65535 : z * 65535)); for (k = 0; k < FBW * FBH; k++) rzb[k] = zz; }
+}
+
+/* ---------------------------------------------------------------- vertex fetch */
+static float fetch_comp(const u8 *p, u32 code, u32 size, int norm, int sgn, int isint)
+{
+	u32 v = size == 1 ? p[0] : (size == 2 ? ((u32)p[0] << 8) | p[1] : ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3]);
+	(void)code;
+	if (code == 'f') return uf(v);
+	if (code == 'h') {                                                      /* half float */
+		u32 s = (v >> 15) & 1, e = (v >> 10) & 31, m = v & 1023;
+		if (!e) return s ? -(float)m / 16777216.0f : (float)m / 16777216.0f;
+		return uf((s << 31) | ((e + 112) << 23) | (m << 13));
+	}
+	if (isint) return uf(sgn ? (u32)(size == 1 ? (s32)(s8)v : (size == 2 ? (s32)(short)v : (s32)v)) : v);
+	if (sgn) {
+		s32 sv = size == 1 ? (s8)v : (size == 2 ? (short)v : (s32)v);
+		float mx = size == 1 ? 127.0f : (size == 2 ? 32767.0f : 2147483647.0f);
+		return norm ? (sv / mx < -1 ? -1 : sv / mx) : (float)sv;
+	}
+	{
+		float mx = size == 1 ? 255.0f : (size == 2 ? 65535.0f : 4294967295.0f);
+		return norm ? (float)v / mx : (float)v;
+	}
+}
+
+/* GX2 attribute format -> components; returns count */
+static int gx2_attr(u32 fmt, u32 *code, u32 *size, int *norm, int *sgn, int *isint)
+{
+	u32 b = fmt & 0xFF;
+	*sgn = (fmt & 0x200) != 0; *isint = (fmt & 0x100) != 0; *norm = !(fmt & 0x800) && !*isint && !(fmt & 0x400);
+	*code = 'i';
+	switch (b) {
+	case 0x00: *size = 1; return 1;
+	case 0x04: *size = 1; return 2;
+	case 0x0a: *size = 1; return 4;
+	case 0x02: *size = 2; return 1;
+	case 0x07: *size = 2; return 2;
+	case 0x0e: *size = 2; return 4;
+	case 0x03: *size = 2; *code = 'h'; return 1;
+	case 0x08: *size = 2; *code = 'h'; return 2;
+	case 0x0f: *size = 2; *code = 'h'; return 4;
+	case 0x06: *size = 4; if (fmt & 0x800) *code = 'f'; return 1;
+	case 0x0d: *size = 4; if (fmt & 0x800) *code = 'f'; return 2;
+	case 0x11: *size = 4; if (fmt & 0x800) *code = 'f'; return 3;
+	case 0x13: *size = 4; if (fmt & 0x800) *code = 'f'; return 4;
+	}
+	*size = 4; *code = 'f'; return 4;
+}
+
+/* R600 fetch formats (fetch shaders that are real microcode) */
+static int r6_attr(u32 dfmt, u32 numf, u32 sgnf, u32 *code, u32 *size, int *norm, int *sgn, int *isint)
+{
+	*sgn = (int)sgnf; *norm = numf == 0; *isint = numf == 1; *code = 'i';
+	switch (dfmt) {
+	case 1: *size = 1; return 1;
+	case 5: *size = 2; return 1;
+	case 6: *size = 2; *code = 'h'; return 1;
+	case 7: *size = 1; return 2;
+	case 13: *size = 4; return 1;
+	case 14: *size = 4; *code = 'f'; return 1;
+	case 15: *size = 2; return 2;
+	case 16: *size = 2; *code = 'h'; return 2;
+	case 26: *size = 1; return 4;
+	case 29: *size = 4; return 2;
+	case 30: *size = 4; *code = 'f'; return 2;
+	case 31: *size = 2; return 4;
+	case 32: *size = 2; *code = 'h'; return 4;
+	case 34: *size = 4; return 4;
+	case 35: *size = 4; *code = 'f'; return 4;
+	case 47: *size = 4; return 3;
+	case 48: *size = 4; *code = 'f'; return 3;
+	}
+	*size = 4; *code = 'f'; return 4;
+}
+
+struct stream { u8 loc, buf, gpr, n; u32 off, code, size; int norm, sgn, isint; };
+static int streams_for(u32 fs, const u32 *vsr, struct stream *out)
+{
+	u32 nsem = vsr[16], k, n = 0;
+	u32 *prog;
+	if (!fs) return 0;
+	prog = *(u32 **)(fs + 12);
+	if (!prog) return 0;
+	if (nsem > 32) nsem = 32;
+	if (prog[0] == 0x57465330) {                                            /* our fetch shader */
+		u32 cnt = prog[1];
+		for (k = 0; k < cnt && n < 16; k++) {
+			u32 *a = prog + 16 + k * 8, g;
+			for (g = 0; g < nsem; g++) if ((vsr[17 + g] & 0xFF) == a[0]) break;
+			if (g == nsem) continue;
+			out[n].loc = (u8)a[0]; out[n].buf = (u8)a[1]; out[n].off = a[2]; out[n].gpr = (u8)(g + 1);
+			out[n].n = (u8)gx2_attr(a[3], &out[n].code, &out[n].size, &out[n].norm, &out[n].sgn, &out[n].isint);
+			n++;
+		}
+		return (int)n;
+	}
+	{
+		struct shader *fsh = shader_get((u32)prog, *(u32 *)(fs + 8));
+		int c;
+		u32 *w = prog;
+		if (!fsh) return 0;
+		for (c = 0; c < fsh->ncf; c++) {
+			const struct cfent *e = &fsh->cf[c];
+			u32 i, p;
+			if (e->type != CF_FETCH) continue;
+			p = e->addr * 2;
+			for (i = 0; i < e->count && n < 16; i++) {
+				u32 w0 = __builtin_bswap32(w[p + 4 * i]), w1 = __builtin_bswap32(w[p + 4 * i + 1]), w2 = __builtin_bswap32(w[p + 4 * i + 2]), g;
+				u32 sem = w1 & 0xFF;
+				for (g = 0; g < nsem; g++) if ((vsr[17 + g] & 0xFF) == sem) break;
+				if (g == nsem) continue;
+				out[n].loc = (u8)sem; out[n].buf = (u8)(((w0 >> 8) & 0xFF) - 0xA0); out[n].off = w2 & 0xFFFF; out[n].gpr = (u8)(g + 1);
+				out[n].n = (u8)r6_attr((w1 >> 22) & 0x3F, (w1 >> 28) & 3, (w1 >> 30) & 1, &out[n].code, &out[n].size, &out[n].norm, &out[n].sgn, &out[n].isint);
+				n++;
+			}
+		}
+	}
+	return (int)n;
+}
+
+/* ---------------------------------------------------------------- vertices and triangles */
+struct vout { float x, y, z, iw; float in[4][4]; u8 ok; };
+#define VCACHE 2048
+static struct vout vcache_v[VCACHE];
+static u32 vcache_tag[VCACHE];
+static u32 vcache_gen;
+
+struct drawctx {
+	struct shader *vs, *ps;
+	const u32 *vsr, *psr;
+	struct stream str[16]; int nstr;
+	int ps_from_vs[4];                       /* ps input k -> vs param index, -1 none */
+	float sx, sy, ox, oy;                    /* viewport mapping to the framebuffer */
+	struct tex *tex; int wrap;
+	float c0[4], c1[4];                      /* RC_TEXMAD constants */
+	int blend, bsrc, bdst, asrc, adst, sep, ztest, zwrite, zfunc, cull_front, cull_back, atest, afunc;
+	float aref;
+};
+
+static float vsC[256 * 4];
+static void vertex(struct drawctx *d, u32 idx, struct vout *o)
+{
+	static struct vmstate m;
+	int k, c;
+	mset(m.R, 0, 16 * 16);
+	for (k = 0; k < d->nstr; k++) {
+		const struct stream *s = &d->str[k];
+		const u8 *b = (const u8 *)st.ab[s->buf];
+		float *r = m.R[s->gpr];
+		r[0] = r[1] = r[2] = 0; r[3] = 1;
+		if (!b) continue;
+		b += idx * st.abstride[s->buf] + s->off;
+		for (c = 0; c < s->n; c++) r[c] = fetch_comp(b + c * s->size, s->code, s->size, s->norm, s->sgn, s->isint);
+	}
+	m.R[0][0] = uf(idx); m.R[0][1] = 0; m.R[0][2] = 0; m.R[0][3] = 0;
+	m.C = vsC;
+	for (k = 0; k < 16; k++) { m.blk[k] = (const u32 *)st.vub[k]; m.blklen[k] = st.vubsz[k] / 4; }
+	m.exp_pos[3] = 1;
+	vm_run(&m, d->vs);
+	o->ok = m.exp_pos[3] > 1e-6f;
+	if (!o->ok) return;
+	o->iw = 1.0f / m.exp_pos[3];
+	o->x = (m.exp_pos[0] * o->iw * 0.5f + 0.5f) * d->sx + d->ox;
+	o->y = (0.5f - m.exp_pos[1] * o->iw * 0.5f) * d->sy + d->oy;
+	o->z = m.exp_pos[2] * o->iw * 0.5f + 0.5f;
+	for (k = 0; k < 4; k++) {
+		int p = d->ps_from_vs[k];
+		if (p >= 0) for (c = 0; c < 4; c++) o->in[k][c] = m.exp_par[p][c] * o->iw;
+		else o->in[k][0] = o->in[k][1] = o->in[k][2] = o->in[k][3] = 0;
+	}
+}
+static struct vout *vget(struct drawctx *d, u32 idx)
+{
+	u32 slot = idx & (VCACHE - 1);
+	if (vcache_tag[slot] != (idx ^ vcache_gen)) { vertex(d, idx, &vcache_v[slot]); vcache_tag[slot] = idx ^ vcache_gen; }
+	return &vcache_v[slot];
+}
+
+static float bf(int f, float s, float sa, float dd, float da)
+{
+	switch (f) {
+	case 0: return 0; case 1: return 1; case 2: return s; case 3: return 1 - s; case 4: return sa; case 5: return 1 - sa;
+	case 6: return da; case 7: return 1 - da; case 8: return dd; case 9: return 1 - dd;
+	}
+	return 1;
+}
+
+static u32 frag(struct drawctx *d, const float in[4][4])
+{
+	float c[4];
+	int k;
+	const struct shader *ps = d->ps;
+	switch (ps->recipe) {
+	case RC_TEX: case RC_TEXMAD: case RC_TEXCOLOR: {
+		u32 t = d->tex ? tex_sample(d->tex, in[ps->tex_in & 3][0], in[ps->tex_in & 3][1], d->wrap) : 0xFFFFFFFF;
+		c[0] = (t >> 24) / 255.0f; c[1] = ((t >> 16) & 255) / 255.0f; c[2] = ((t >> 8) & 255) / 255.0f; c[3] = (t & 255) / 255.0f;
+		if (ps->recipe == RC_TEXMAD) for (k = 0; k < 4; k++) c[k] = c[k] * d->c1[k] + d->c0[k];
+		else if (ps->recipe == RC_TEXCOLOR) for (k = 0; k < 4; k++) c[k] *= in[ps->col_in & 3][k];
+		break; }
+	case RC_COLOR:
+		for (k = 0; k < 4; k++) c[k] = in[ps->col_in & 3][k];
+		break;
+	default:
+		c[0] = c[1] = c[2] = c[3] = 1;
+	}
+	for (k = 0; k < 4; k++) { if (!(c[k] > 0)) c[k] = 0; if (c[k] > 1) c[k] = 1; }
+	return rgba((u32)(c[0] * 255 + 0.5f), (u32)(c[1] * 255 + 0.5f), (u32)(c[2] * 255 + 0.5f), (u32)(c[3] * 255 + 0.5f));
+}
+
+static void tri(struct drawctx *d, const struct vout *a, const struct vout *b, const struct vout *c)
+{
+	float area, minx, maxx, miny, maxy;
+	s32 x0, x1, y0, y1, x, y;
+	int k, j;
+	if (!a->ok || !b->ok || !c->ok) return;
+	area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
+	if (area == 0 || area != area) return;
+	if (area > 0 ? d->cull_back : d->cull_front) return;                    /* screen y down: area>0 = clockwise = back for CCW front */
+	minx = a->x < b->x ? a->x : b->x; if (c->x < minx) minx = c->x;
+	maxx = a->x > b->x ? a->x : b->x; if (c->x > maxx) maxx = c->x;
+	miny = a->y < b->y ? a->y : b->y; if (c->y < miny) miny = c->y;
+	maxy = a->y > b->y ? a->y : b->y; if (c->y > maxy) maxy = c->y;
+	x0 = (s32)floorf_(minx); x1 = (s32)floorf_(maxx) + 1; y0 = (s32)floorf_(miny); y1 = (s32)floorf_(maxy) + 1;
+	if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > FBW) x1 = FBW; if (y1 > FBH) y1 = FBH;
+	if (x0 >= x1 || y0 >= y1) return;
+	for (y = y0; y < y1; y++) {
+		float py = (float)y + 0.5f;
+		for (x = x0; x < x1; x++) {
+			float px = (float)x + 0.5f, w0, w1, w2, iw, z, in[4][4];
+			u32 o, dst;
+			w0 = ((b->x - px) * (c->y - py) - (c->x - px) * (b->y - py)) / area;
+			w1 = ((c->x - px) * (a->y - py) - (a->x - px) * (c->y - py)) / area;
+			w2 = 1 - w0 - w1;
+			if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+			z = w0 * a->z + w1 * b->z + w2 * c->z;
+			if (d->ztest && rzb) {
+				u16 zz = (u16)(z <= 0 ? 0 : (z >= 1 ? 65535 : z * 65535)), cur = rzb[y * FBW + x];
+				int pass;
+				switch (d->zfunc) { case 0: pass = 0; break; case 1: pass = zz < cur; break; case 2: pass = zz == cur; break; case 3: pass = zz <= cur; break;
+				case 4: pass = zz > cur; break; case 5: pass = zz != cur; break; case 6: pass = zz >= cur; break; default: pass = 1; }
+				if (!pass) continue;
+				if (d->zwrite) rzb[y * FBW + x] = zz;
+			}
+			iw = w0 * a->iw + w1 * b->iw + w2 * c->iw;
+			iw = iw != 0 ? 1.0f / iw : 0;
+			for (k = 0; k < 4; k++) for (j = 0; j < 4; j++) in[k][j] = (w0 * a->in[k][j] + w1 * b->in[k][j] + w2 * c->in[k][j]) * iw;
+			o = frag(d, in);
+			if (d->atest) {
+				float av = (o & 255) / 255.0f;
+				int pass;
+				switch (d->afunc) { case 0: pass = 0; break; case 1: pass = av < d->aref; break; case 2: pass = av == d->aref; break; case 3: pass = av <= d->aref; break;
+				case 4: pass = av > d->aref; break; case 5: pass = av != d->aref; break; case 6: pass = av >= d->aref; break; default: pass = 1; }
+				if (!pass) continue;
+			}
+			if (d->blend) {
+				float s[4], dd[4], r[4], sa, da;
+				dst = rfb[y * FBW + x];
+				for (k = 0; k < 4; k++) { s[k] = ((o >> (24 - 8 * k)) & 255) / 255.0f; dd[k] = ((dst >> (24 - 8 * k)) & 255) / 255.0f; }
+				sa = s[3]; da = dd[3];
+				for (k = 0; k < 3; k++) r[k] = s[k] * bf(d->bsrc, s[k], sa, dd[k], da) + dd[k] * bf(d->bdst, s[k], sa, dd[k], da);
+				r[3] = d->sep ? sa * bf(d->asrc, sa, sa, da, da) + da * bf(d->adst, sa, sa, da, da) : sa * bf(d->bsrc, sa, sa, da, da) + da * bf(d->bdst, sa, sa, da, da);
+				for (k = 0; k < 4; k++) { if (r[k] > 1) r[k] = 1; if (!(r[k] > 0)) r[k] = 0; }
+				o = rgba((u32)(r[0] * 255 + 0.5f), (u32)(r[1] * 255 + 0.5f), (u32)(r[2] * 255 + 0.5f), (u32)(r[3] * 255 + 0.5f));
+			}
+			rfb[y * FBW + x] = o;
+		}
+	}
+}
+
+static u32 rdraws, rskipped;
+static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
+{
+	struct drawctx d;
+	u32 *vsr, *psr, i, k, cbw, cbh;
+	u32 idx[4];
+	float *vp;
+	if (gx2_trace) {
+		char b[120], *p = fmt_str(b, "rdraw cb ");
+		p = fmt_hex(p, st.cb ? *(u32 *)(st.cb + 0x24) : 0, 8); p = fmt_str(p, " ");
+		p = fmt_dec(p, st.cb ? (s32)*(u32 *)(st.cb + 4) : 0); p = fmt_str(p, "x"); p = fmt_dec(p, st.cb ? (s32)*(u32 *)(st.cb + 8) : 0);
+		p = fmt_str(p, target_drawn(st.cb) ? " drawn-target" : " other");
+		LOG(b);
+	}
+	if (sim && *(volatile u32 *)0x80003F14) return;                      /* harness: rendering off */
+	if (!target_drawn(st.cb) || !st.vs || !st.ps) { rskipped++; return; }
+	mset(&d, 0, sizeof d);
+	vsr = (u32 *)st.vs; psr = (u32 *)st.ps;
+	d.vs = shader_get(vsr[53], vsr[52]);
+	d.ps = shader_get(psr[42], psr[41]);
+	if (!d.vs || !d.ps) { rskipped++; return; }
+	if (!d.ps->recipe) ps_classify(d.ps);
+	if (d.ps->recipe >= RC_TEX && d.ps->recipe <= RC_TEXCOLOR) {             /* post-processing pass: reads a render target */
+		u32 t = st.tex[d.ps->tex_res & 15];
+		if (t && is_rt(*(u32 *)(t + 0x24))) { rskipped++; if (gx2_trace) LOG("  -> skipped: samples a render target"); return; }
+	}
+	if (!d.ps->recipe) ps_classify(d.ps);
+	d.vsr = vsr; d.psr = psr;
+	d.nstr = streams_for(st.fs, vsr, d.str);
+	/* ps inputs by semantic: VS param export i has semantic spi_vs_out_id[i/4] byte i%4 */
+	for (k = 0; k < 4; k++) {
+		u32 sem = psr[5 + k] & 0xFF, p;
+		d.ps_from_vs[k] = -1;
+		if (k >= psr[4]) continue;
+		for (p = 0; p < 16; p++) if (((vsr[4 + p / 4] >> (8 * (p % 4))) & 0xFF) == sem) { d.ps_from_vs[k] = (int)p; break; }
+	}
+	/* viewport -> framebuffer */
+	cbw = *(u32 *)(st.cb + 4); cbh = *(u32 *)(st.cb + 8);
+	vp = (float *)st.viewport;
+	if (vp[2] > 0 && vp[3] > 0) {
+		d.sx = vp[2] * FBW / cbw; d.sy = vp[3] * FBH / cbh; d.ox = vp[0] * FBW / cbw; d.oy = vp[1] * FBH / cbh;
+	} else { d.sx = FBW; d.sy = FBH; }
+	/* pixel side */
+	if (d.ps->recipe >= RC_TEX && d.ps->recipe <= RC_TEXCOLOR && d.ps->recipe != RC_COLOR) {
+		u32 t = st.tex[d.ps->tex_res & 15];
+		d.tex = tex_get(t);
+		if (st.samp[d.ps->tex_res & 15]) d.wrap = (*(u32 *)st.samp[d.ps->tex_res & 15] & 7) == 0;
+	}
+	if (d.ps->recipe == RC_TEXMAD) {
+		const struct alu *a = 0;
+		for (k = 0; k < (u32)d.ps->nalu; k++) if (d.ps->alus[k].op3 && d.ps->alus[k].inst == 0x10 && d.ps->alus[k].s[1].sel >= 256) { a = &d.ps->alus[k]; break; }
+		if (a) for (k = 0; k < 4; k++) { d.c1[k] = uf(st.psc[(a->s[1].sel - 256) * 4 + k]); d.c0[k] = uf(st.psc[(a->s[2].sel - 256) * 4 + k]); }
+	}
+	d.blend = (st.colorctl[1] & 1) != 0;
+	d.bsrc = (int)st.blend[1]; d.bdst = (int)st.blend[2]; d.sep = (int)st.blend[4]; d.asrc = (int)st.blend[5]; d.adst = (int)st.blend[6];
+	d.ztest = (int)st.depth[0]; d.zwrite = (int)st.depth[1]; d.zfunc = (int)st.depth[2];
+	d.cull_front = (int)st.polyctl[1]; d.cull_back = (int)st.polyctl[2];
+	if (st.polyctl[0]) { int t = d.cull_front; d.cull_front = d.cull_back; d.cull_back = t; }
+	d.atest = (int)st.alphatest[0]; d.afunc = (int)st.alphatest[1]; d.aref = uf(st.alphatest[2]);
+	for (k = 0; k < 256 * 4; k++) vsC[k] = uf(st.vsc[k]);
+	vcache_gen += 0x01000000;
+	if (!vcache_gen) vcache_gen = 0x01000000;
+	rdraws++;
+	/* primitives */
+#define IDX(n) (indices ? (itype == 9 || itype == 1 ? ((u32 *)indices)[(n)] : ((u16 *)indices)[(n)]) : first + (n))
+	switch (mode) {
+	case 4:                                                                  /* triangles */
+		for (i = 0; i + 2 < count; i += 3) tri(&d, vget(&d, IDX(i)), vget(&d, IDX(i + 1)), vget(&d, IDX(i + 2)));
+		break;
+	case 5:                                                                  /* fan */
+		for (i = 1; i + 1 < count; i++) tri(&d, vget(&d, IDX(0)), vget(&d, IDX(i)), vget(&d, IDX(i + 1)));
+		break;
+	case 6:                                                                  /* strip */
+		for (i = 0; i + 2 < count; i++) {
+			if (i & 1) tri(&d, vget(&d, IDX(i + 1)), vget(&d, IDX(i)), vget(&d, IDX(i + 2)));
+			else tri(&d, vget(&d, IDX(i)), vget(&d, IDX(i + 1)), vget(&d, IDX(i + 2)));
+		}
+		break;
+	case 0x13:                                                               /* quads */
+		for (i = 0; i + 3 < count; i += 4) {
+			for (k = 0; k < 4; k++) idx[k] = IDX(i + k);
+			tri(&d, vget(&d, idx[0]), vget(&d, idx[1]), vget(&d, idx[2]));
+			tri(&d, vget(&d, idx[0]), vget(&d, idx[2]), vget(&d, idx[3]));
+		}
+		break;
+	case 0x11: {                                                             /* rects: 3 corners, the 4th is implied */
+		for (i = 0; i + 2 < count; i += 3) {
+			struct vout *a = vget(&d, IDX(i)), *b = vget(&d, IDX(i + 1)), *c = vget(&d, IDX(i + 2)), e;
+			tri(&d, a, b, c);
+			e = *b;
+			e.x = c->x + b->x - a->x; e.y = c->y + b->y - a->y;
+			for (k = 0; k < 16; k++) ((float *)e.in)[k] = ((float *)c->in)[k] + ((float *)b->in)[k] - ((float *)a->in)[k];
+			tri(&d, b, &e, c);
+		}
+		break; }
+	}
+#undef IDX
+	if (gx2_trace) {
+		static u32 nd;
+		char nm[40], *p = fmt_str(nm, "snap");
+		p = fmt_dec(p, (s32)(1000 + nd++)); p = fmt_str(p, "_r"); p = fmt_dec(p, d.ps->recipe); fmt_str(p, ".rgba");
+		sim_dump(nm, (u32)rfb, FBW * FBH * 4);
+	}
+}
+
+/* framebuffer -> TV */
+static void render_present(void)
+{
+	u32 x, y;
+	if (!rfb) return;
+	if (sim) {
+		static u32 n;
+		if (n == 59 || n == 300) {
+			logf_("render: drawn", 0, 0, rdraws, 2); logf_("render: skipped", 0, 0, rskipped, 2);
+			logf_("render: targets", 0, 0, (u32)nrt, 2); logf_("render: drc", 0, 0, drc_img, 1);
+		}
+		if ((++n % 60) == 0 || n == 5) {
+			char nm[32], *p = fmt_str(nm, "frame");
+			p = fmt_dec(p, (s32)n); fmt_str(p, ".rgba");
+			sim_dump(nm, (u32)rfb, FBW * FBH * 4);
+		}
+		return;
+	}
+	for (y = 0; y < FBH && y < fb_h; y++) {
+		const u32 *s = rfb + y * FBW;
+		u32 *dst = fb + y * (FB_W / 2);
+		for (x = 0; x < FBW; x += 2) {
+			u32 a = s[x], b = s[x + 1];
+			u32 r = ((a >> 24) + (b >> 24)) / 2, g = (((a >> 16) & 255) + ((b >> 16) & 255)) / 2, bl = (((a >> 8) & 255) + ((b >> 8) & 255)) / 2;
+			u32 y1 = 16 + ((299 * (a >> 24) + 587 * ((a >> 16) & 255) + 114 * ((a >> 8) & 255)) / 1000) * 219 / 255;
+			u32 y2 = 16 + ((299 * (b >> 24) + 587 * ((b >> 16) & 255) + 114 * ((b >> 8) & 255)) / 1000) * 219 / 255;
+			s32 cb = (-169 * (s32)r - 331 * (s32)g + 500 * (s32)bl) / 1000 + 128;
+			s32 cr = (500 * (s32)r - 419 * (s32)g - 81 * (s32)bl) / 1000 + 128;
+			dst[x / 2] = (y1 << 24) | ((u32)cb << 16) | (y2 << 8) | (u32)cr;
+		}
+	}
+	fb_flush();
+}

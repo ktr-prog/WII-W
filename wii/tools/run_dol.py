@@ -32,6 +32,7 @@ uc.mem_write(0x80003F00, struct.pack(">I", 0x53494D55))
 if os.environ.get("BIGMEM"): uc.mem_write(0x80003F04, struct.pack(">I", 0x4249474D))
 if os.environ.get("TRACEFRAME"): uc.mem_write(0x80003F08, struct.pack(">I", int(os.environ["TRACEFRAME"])))
 if os.environ.get("SURFLOG"): uc.mem_write(0x80003F10, struct.pack(">I", 1))
+if os.environ.get("NORENDER"): uc.mem_write(0x80003F14, struct.pack(">I", 1))
 uc.reg_write(UC_PPC_REG_1, syms["__stack_top"] - 64)
 uc.reg_write(UC_PPC_REG_MSR, uc.reg_read(UC_PPC_REG_MSR) | 0x2000)
 lines = []
@@ -212,3 +213,11 @@ while True:
         print("   bt " + " ".join(chain))
         break
 print(f"{len(lines)} log lines, {ps.count} paired-single ops")
+if os.environ.get("MEMMAP") and os.environ.get("BIGMEM"):
+    import numpy as _np
+    out = []
+    for base in range(0x94000000, 0xCC000000, 0x100000):
+        blk = _np.frombuffer(bytes(uc.mem_read(base, 0x100000)), _np.uint32).reshape(256, 1024)
+        out.append(int((blk != 0).any(1).sum()))      # touched 4 KB pages per MB
+    open("/tmp/memmap.txt", "w").write("\n".join(f"{0x94000000 + i * 0x100000:#x} {n}" for i, n in enumerate(out)))
+    print("memmap written")
