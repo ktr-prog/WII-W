@@ -930,6 +930,35 @@ static void pool_shrink(void)
 	logf_("scene pool 8000 -> 1024 entries, constants:", 0, 0, n, 2);
 }
 
+/* MenNimMgr (title downloads) is one object of 4.8 MB: a 0x21200-byte head, 64 download slots of
+   0x12078 bytes, a counter behind them. Nothing downloads here, 4 slots are kept: slot count
+   compares (0x40) in its class, the counter's offset and the object size change. */
+#define NIM_SLOTS 4
+static void patch_lo(u32 a, u32 old, s32 v)
+{
+	if (*(u32 *)a == old) *(u32 *)a = (old & 0xFFFF0000) | ((u32)v & 0xFFFF);
+	else logf_("!! nim patch mismatch at", 0, 0, a, 1);
+}
+static void nim_shrink(void)
+{
+	u32 a, n = 0, tail = NIM_SLOTS * 0x12078, size = 0x21200 + tail + 8;
+	s32 thi = (s32)((tail + 0x8000) >> 16), tlo = (s32)tail - (thi << 16);
+	s32 ehi = (s32)((0x21200 + tail + 0x8000) >> 16), elo = (s32)(0x21200 + tail) - (ehi << 16);
+	s32 shi = (s32)((size + 0x8000) >> 16), slo = (s32)size - (shi << 16);
+	if (*(u32 *)0x8066baa8 != 0x3c60004a) { LOG("!! nim pattern not found"); return; }
+	for (a = 0x8066a600; a < 0x8066d700; a += 4) {
+		u32 w = *(u32 *)a, op = w >> 26;
+		if ((op == 10 || op == 11) && (w & 0xFFFF) == 0x40) { *(u32 *)a = (w & 0xFFFF0000) | NIM_SLOTS; n++; }
+	}
+	patch_lo(0x8066aa74, 0x3ce60048, thi); patch_lo(0x8066aa78, 0x92a71e00, tlo);
+	patch_lo(0x8066cc24, 0x3e5e0048, thi); patch_lo(0x8066cc2c, 0x84121e00, tlo);
+	patch_lo(0x8066aad8, 0x3d9d004a, ehi); patch_lo(0x8066aae4, 0x93cc3000, elo);
+	patch_lo(0x8066baa8, 0x3c60004a, shi); patch_lo(0x8066bab0, 0x38633008, slo);
+	patch_lo(0x8066b628, 0x3c60004a, shi); patch_lo(0x8066b62c, 0x38633008, slo);
+	flush_range(0x8066a600, 0x1600); icache_range(0x8066a600, 0x1600);
+	logf_("download manager slots 64 -> 4, compares:", 0, 0, n, 2);
+}
+
 /* The menu creates its six group heaps from the sead root heap (all of MEM2). GroupSys goes to
    MEM1 instead (sead::ExpHeap::create(address, size, name, opt)), so MEM2 holds the other five. */
 #define GROUP_STUB_ID 0x7F00
@@ -1203,6 +1232,7 @@ int rt_main(void)
 	}
 	olive_guard();
 	pool_shrink();
+	nim_shrink();
 	lyt_text_cap();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */
 	if (!bigmem && *(u32 *)0x8044966c == (0x48000001 | ((0x80848850 - 0x8044966c) & 0x03FFFFFC))) {
