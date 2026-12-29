@@ -976,16 +976,16 @@ static struct { u32 size, addr, done; } mem1_groups[] = {
 /* Heaps the Mii Plaza and the TV screens never touch shrink to req / div (at least min). */
 static const struct { u32 lr, min, div; } heap_fit[] = {
 	{ 0x804f108c, 0x10000, 64 },    /* 61 MB, 6.2 MB, 5.6 MB (nested) */
-	{ 0x8057b228, 0x40000, 0 },     /* 46 MB TopicDataHolder (Miiverse) */
-	{ 0x8057b4ec, 0x40000, 0 },     /* 41 MB OliveHeap (Miiverse) */
-	{ 0x80664d9c, 0x40000, 0 },     /* 10 MB */
-	{ 0x804c6fac, 0x40000, 0 },     /* 8 MB */
+	{ 0x8057b228, 0x10000, 0 },     /* 46 MB TopicDataHolder (Miiverse) */
+	{ 0x8057b4ec, 0x10000, 0 },     /* 41 MB OliveHeap (Miiverse) */
+	{ 0x80664d9c, 0x10000, 0 },     /* 10 MB */
+	{ 0x804c6fac, 0x10000, 0 },     /* 8 MB */
 	{ 0x80617534, 0x30000, 0 },     /* 7 MB BootTexWorkHeap: holds the two shrunk boot image buffers */
-	{ 0x804e0b20, 0x50000, 0 },     /* 6.1 MB, holds the next one */
-	{ 0x804e0b60, 0x40000, 0 },     /* 6.1 MB */
-	{ 0x8057b2f8, 0x40000, 0 },     /* 5 MB */
-	{ 0x8057b3bc, 0x40000, 0 },     /* 5 MB */
-	{ 0x8057b480, 0x40000, 0 },     /* 5 MB */
+	{ 0x804e0b20, 0x20000, 0 },     /* 6.1 MB, holds the next one */
+	{ 0x804e0b60, 0x10000, 0 },     /* 6.1 MB */
+	{ 0x8057b2f8, 0x10000, 0 },     /* 5 MB */
+	{ 0x8057b3bc, 0x10000, 0 },     /* 5 MB */
+	{ 0x8057b480, 0x10000, 0 },     /* 5 MB */
 	{ 0x80617620, 0x10000, 0 },     /* 3.5 MB */
 	{ 0x8061d048, 0x10000, 0 },     /* 3 MB */
 	{ 0x8061d080, 0x10000, 0 },     /* 2 MB */
