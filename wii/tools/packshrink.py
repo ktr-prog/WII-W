@@ -25,6 +25,16 @@ stats = {"tex": 0, "in": 0, "out": 0}
 cache = {}
 
 
+def choose_format_model(fmt_name, img):
+    """3D model textures: compact formats (they are small on screen and filtered anyway)"""
+    a = img[..., 3]
+    if fmt_name in ("L8", "BC4L", "A8", "BC4A", "LA8", "BC5", "LA4"):
+        return choose_format(fmt_name, img)
+    if bool(((a < 8) | (a >= 250)).all()) and img.shape[0] >= 8 and img.shape[1] >= 8:
+        return wt.GX_CMPR, False
+    return wt.GX_RGB5A3, False
+
+
 def choose_format(fmt_name, img):
     a = img[..., 3]
     opaque = bool((a >= 250).all())
@@ -112,7 +122,7 @@ def fres_texture(raw, do):
         nw = min(pot_below(max(1, w // 2)) if w > MODEL_MAX else pot_below(w), MODEL_MAX)
         nh = min(pot_below(max(1, h // 2)) if h > MODEL_MAX else pot_below(h), MODEL_MAX)
     img = resize(img, nw, nh)
-    gxfmt, white = choose_format(gx2tex.FLIM_FORMATS[GX2_TO_FLIM.get(fmt, 9)][0], img)
+    gxfmt, white = choose_format_model(gx2tex.FLIM_FORMATS[GX2_TO_FLIM.get(fmt, 9)][0], img)
     texels = wt.encode(img, gxfmt, white)
     out = wt.header(nw, nh, gxfmt, len(texels), wt.WIIT_ALPHA_MASK if (white and gxfmt == wt.GX_I8) else 0) + texels
     stats["tex"] += 1

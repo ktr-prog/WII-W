@@ -213,7 +213,45 @@ H(LCWaitDMAQueue) { UNUSED; return 0; }
 H(LCLoadDMABlocks) { u32 n = (a[2] ? a[2] : 128) * 32; UNUSED; mcpy((void *)a[0], (void *)a[1], n); return 0; }
 H(LCStoreDMABlocks) { u32 n = (a[2] ? a[2] : 128) * 32; UNUSED; mcpy((void *)a[0], (void *)a[1], n); return 0; }
 
+/* ---- nn::spm (storage manager): no USB storage attached ---- */
+H(spm_Initialize) { UNUSED; return R(0); }
+H(spm_GetStorageList) { UNUSED; return R(0); }                    /* (list, max) -> number of storages */
+H(spm_NeedsManual) { UNUSED; return R(0); }
+H(spm_GetDefaultVolume) { UNUSED; return R(0); }
+/* WaitStateUpdated(u64 *state): the storage state counter; it never changes here */
+H(spm_WaitStateUpdated) { UNUSED; if (a[0]) { ((u32 *)a[0])[0] = 0; ((u32 *)a[0])[1] = 1; } return R(0); }
+H(spm_GetExtendedStorageIndex) { UNUSED; return R(0xFFFFFFFF); }
+
+/* ---- nn::ndm (network daemons): all suspended, nothing runs ---- */
+H(ndm_GetDaemonStatus) { UNUSED; if (a[0]) *(u32 *)a[0] = 3; return R(0); }
+
+/* ---- nn::pdm (play diary): sizes the menu checks, no entries ---- */
+H(pdm_DiaryMax) { UNUSED; if (a[0]) *(u32 *)a[0] = 0x474a; return R(0); }
+H(pdm_StatsMax) { UNUSED; if (a[0]) *(u32 *)a[0] = 0x100; return R(0); }
+H(pdm_Count0) { UNUSED; if (a[0]) *(u32 *)a[0] = 0; return R(0); }
+
+/* ---- sysapp: started as the system menu after a normal boot, no arguments ---- */
+H(SYS_LauncherArgs) { UNUSED; if (a[0]) mset((void *)a[0], 0, 0x28); return R(0); }       /* SysLauncherArgs: 0x28 bytes */
+H(SYS_AccountArgs) { UNUSED; if (a[0]) mset((void *)a[0], 0, 0x18); return R(0); }        /* SysAccountArgs: 0x18 bytes */
+H(SYS_StandardResult) { UNUSED; if (a[0]) *(u32 *)a[0] = 0; return R(0); }
+
 static const struct hentry sys_table[] = {
+	{ "_SYSGetLauncherArgs", h_SYS_LauncherArgs },
+	{ "_SYSGetAccountArgs", h_SYS_AccountArgs },
+	{ "SYSGetStandardResult", h_SYS_StandardResult },
+	{ "GetPlayDiaryMaxLength__Q2_2nn3pdmFPi", h_pdm_DiaryMax },
+	{ "GetPlayStatsMaxLength__Q2_2nn3pdmFPi", h_pdm_StatsMax },
+	{ "GetPlayDiary__Q2_2nn3pdmFPiPQ3_2nn3pdm9PlayDiaryiT3", h_pdm_Count0 },
+	{ "GetPlayStats__Q2_2nn3pdmFPiPQ3_2nn3pdm9PlayStatsiT3", h_pdm_Count0 },
+	{ "GetDaemonStatus__Q2_2nn3ndmFPQ4_2nn3ndm7IDaemon6StatusQ4_2nn3ndm4Cafe10DaemonName", h_ndm_GetDaemonStatus },
+	{ "Initialize__Q2_2nn3spmFv", h_spm_Initialize },
+	{ "Finalize__Q2_2nn3spmFv", h_spm_Initialize },
+	{ "SetAutoFatal__Q2_2nn3spmFb", h_spm_Initialize },
+	{ "GetStorageList__Q2_2nn3spmFPQ3_2nn3spm15StorageListItemUi", h_spm_GetStorageList },
+	{ "NeedsManualExtendedStorageResolution__Q2_2nn3spmFv", h_spm_NeedsManual },
+	{ "GetDefaultExtendedStorageVolumeId__Q2_2nn3spmFv", h_spm_GetDefaultVolume },
+	{ "WaitStateUpdated__Q2_2nn3spmFPUL", h_spm_WaitStateUpdated },
+	{ "GetExtendedStorageIndex__Q2_2nn3spmFPQ3_2nn3spm12StorageIndex", h_spm_GetExtendedStorageIndex },
 	E(LCHardwareIsAvailable), E(LCIsDMAEnabled), E(LCEnableDMA), E(LCDisableDMA), E(LCGetUnallocated),
 	E(LCGetAllocatableSize), E(LCAlloc), E(LCDealloc), E(LCGetDMAQueueLength), E(LCWaitDMAQueue),
 	E(LCLoadDMABlocks), E(LCStoreDMABlocks),

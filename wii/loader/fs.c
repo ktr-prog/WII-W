@@ -112,10 +112,10 @@ static int map_path(const char *in, char *out, int max)
 	{
 		static const struct { const char *from, *to; } m[] = {
 			{ "/vol/content", "wiiu/menu/content" }, { "/vol/code", "wiiu/menu/code" }, { "/vol/meta", "wiiu/menu/meta" },
-			{ "/vol/storage_mlc01", "wiiu/mlc01" },
+			{ "/vol/storage_mlc01", "wiiu/mlc01" }, { "/vol/storage_hfiomlc01", "wiiu/mlc01" },
 		};
 		int i;
-		for (i = 0; i < 4; i++) {
+		for (i = 0; i < 5; i++) {
 			int l = slen(m[i].from);
 			if (ci_eq(full, m[i].from, l) && (full[l] == '/' || full[l] == 0)) {
 				int o = 0;
@@ -292,7 +292,8 @@ H(FSGetStat)
 	u32 size, isdir;
 	struct fatfile ff;
 	UNUSED;
-	if (!fs_mount_sd() || !map_path((const char *)a[2], mp, sizeof mp)) return R(FS_NOT_FOUND);
+	if (!fs_mount_sd()) return R(FS_NOT_FOUND);
+	if (!map_path((const char *)a[2], mp, sizeof mp)) { logf_("FS: stat, no mapping for ", (const char *)a[2], 0, 0, 0); return R(FS_NOT_FOUND); }
 	{ struct ramf *r = ramf_find(mp); if (r) { fill_stat((u32 *)a[3], r->size, 0); return R(FS_OK); } }
 	if (fs_stat_path(mp, &size, &isdir, &ff) != FS_OK) { logf_("FS: stat missing ", mp, 0, 0, 0); return R(FS_NOT_FOUND); }
 	fill_stat((u32 *)a[3], size, isdir);

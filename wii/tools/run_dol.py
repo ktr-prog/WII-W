@@ -19,7 +19,7 @@ uc = Uc(UC_ARCH_PPC, UC_MODE_32 | UC_MODE_BIG_ENDIAN)
 uc.mem_map(0x80000000, 0x01800000)
 uc.mem_map(0x90000000, 0x04000000)
 if os.environ.get("BIGMEM"):                 # measuring run: 256 MB extra, runtime adds it to MEM2
-    uc.mem_map(0x94000000, 0x20000000)
+    uc.mem_map(0x94000000, 0x38000000)
 uc.mem_map(0xCC000000, 0x00010000)
 uc.mem_map(0xCD000000, 0x00010000)
 uc.mem_map(0xCD800000, 0x00010000)
@@ -30,6 +30,7 @@ for s in elf.iter_sections():
         uc.mem_write(s["sh_addr"], s.data())
 uc.mem_write(0x80003F00, struct.pack(">I", 0x53494D55))
 if os.environ.get("BIGMEM"): uc.mem_write(0x80003F04, struct.pack(">I", 0x4249474D))
+if os.environ.get("TRACEFRAME"): uc.mem_write(0x80003F08, struct.pack(">I", int(os.environ["TRACEFRAME"])))
 uc.reg_write(UC_PPC_REG_1, syms["__stack_top"] - 64)
 uc.reg_write(UC_PPC_REG_MSR, uc.reg_read(UC_PPC_REG_MSR) | 0x2000)
 lines = []
@@ -69,6 +70,13 @@ def on_file(u, access, addr, size, value, ud):
     b = bytes(u.mem_read(0x80003C00, 0x110))
     op, off, ln, dst = struct.unpack(">IIII", b[:16])
     path = b[16:16 + 240].split(b"\0")[0].decode("latin1")
+    if op == 3:                                   # dump: runtime writes memory to /tmp/simdump/<path>
+        dp = os.path.join(os.environ.get("SIMDUMP", "/tmp/simdump"), path.strip("/"))
+        os.makedirs(os.path.dirname(dp), exist_ok=True)
+        with open(dp, "ab" if off else "wb") as fh:
+            fh.write(bytes(u.mem_read(dst, ln)))
+        u.mem_write(0x80003C00 + 16 + 240, struct.pack(">iII", ln, 0, 0))
+        return
     hp = host_path(path)
     res, sz, isdir = -6, 0, 0
     if hp and os.path.exists(hp):
@@ -133,6 +141,10 @@ for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
                     sb = bytes(u.mem_read(w, 24))
                     if sb[:1].isalpha(): print("   str:", sb.split(b"\0")[0])
     uc.hook_add(UC_HOOK_CODE, _bp, begin=bp, end=bp)
+if os.environ.get("TRACEALL"):              # start,end: log every HLE call between these menu PCs
+    _ta, _tb = [int(x, 16) for x in os.environ["TRACEALL"].split(",")]
+    uc.hook_add(UC_HOOK_CODE, lambda u, a, s, d: u.mem_write(0x80003F0C, b"\0\0\0\1"), begin=_ta, end=_ta)
+    uc.hook_add(UC_HOOK_CODE, lambda u, a, s, d: u.mem_write(0x80003F0C, b"\0\0\0\0"), begin=_tb, end=_tb)
 pc = syms["rt_main"]
 uc.reg_write(UC_PPC_REG_LR, 0x80003F80)
 executed = 0

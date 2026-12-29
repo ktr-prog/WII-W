@@ -372,6 +372,7 @@ typedef u64 (*hle_fn)(u32 *a, double *f, u32 *stk);
 static hle_fn *handler;            /* per import id */
 static u8 *logged;
 static u32 ncalls, nunknown;
+static int gx2_trace;          /* harness: log every GX2 call of one frame */
 
 #define R(v) ((u64)(u32)(v) << 32)    /* result in r3 */
 #define H(name) static u64 h_##name(u32 *a, double *f, u32 *stk)
@@ -466,8 +467,8 @@ static u32 clip_range(u32 a0, u32 n)
 {
 	u32 e = a0 + n, top;
 	if (a0 >= 0x80000000 && a0 < 0x81800000) top = 0x81800000;
-	else if (a0 >= 0x90000000 && a0 < 0x94000000) top = bigmem ? 0xB4000000 : 0x94000000;
-	else if (bigmem && a0 >= 0x94000000 && a0 < 0xB4000000) top = 0xB4000000;
+	else if (a0 >= 0x90000000 && a0 < 0x94000000) top = bigmem ? 0xCC000000 : 0x94000000;
+	else if (bigmem && a0 >= 0x94000000 && a0 < 0xCC000000) top = 0xCC000000;
 	else return 0;
 	if (e > top || e < a0) { static int nw; if (nw++ < 4) { logf_("!! cache range clipped", 0, 0, a0, 1); logf_("   len", 0, 0, n, 1); } e = top; }
 	return e - a0;
@@ -795,6 +796,7 @@ static const struct hentry table[] = {
 #include "sys.c"
 #include "inflate.c"
 #include "ax.c"
+#include "act.c"
 
 /* rewrite the conditional branch at 'ad' (bc to T) so that taking it yields first:
    ad: b stub ; stub: bc same,+8 ; b ad+4 ; bl OSYieldThread ; b T */
@@ -843,6 +845,7 @@ static hle_fn find_handler(const char *name)
 	if (!f) f = FIND(sys_table);
 	if (!f) f = FIND(zlib_table);
 	if (!f) f = FIND(ax_table);
+	if (!f) f = FIND(act_table);
 	return f;
 }
 
@@ -868,6 +871,13 @@ u64 hle_dispatch(u32 id, u32 *a, double *f, u32 *stk)
 		fn = dynfn[di];
 	} else if (id == 0x7FFF) { logf_("!! call to undefined symbol, LR", 0, 0, ((u32 *)stk)[-1], 1); return 0; }
 	else name = "?";
+	if ((gx2_trace && name[0] == 'G' && name[1] == 'X' && name[2] == '2') || (sim && *(volatile u32 *)0x80003F0C)) {
+		char b[160], *p = fmt_str(b, dl.on && !dl_replaying ? "  [dl] " : "  ");
+		int k;
+		p = fmt_str(p, name);
+		for (k = 0; k < 6; k++) { *p++ = ' '; p = fmt_hex(p, a[k], 8); }
+		LOG(b);
+	}
 	if (fn) return fn(a, f, stk);
 	if (id < H->nf && !logged[id]) {
 		logged[id] = 1;
@@ -908,7 +918,7 @@ int rt_main(void)
 	/* heaps */
 	bigmem = sim && *(volatile u32 *)0x80003F04 == 0x4249474D;   /* "BIGM": harness maps 256 MB extra */
 	if (bigmem) {
-		heap_mem2 = exph_create(0x94000000, 0x20000000);
+		heap_mem2 = exph_create(0x94000000, 0x38000000);
 		exph_add_region(heap_mem2, MEM2_START, MEM2_END - MEM2_START);
 	} else heap_mem2 = exph_create(MEM2_START, MEM2_END - MEM2_START);
 	heap_mem1 = 0;
@@ -927,6 +937,7 @@ int rt_main(void)
 		for (k = 0; !handler[i] && k < sizeof sys_table / sizeof sys_table[0]; k++) if (!scmp(sys_table[k].name, imp_name(i))) { handler[i] = sys_table[k].fn; break; }
 		for (k = 0; !handler[i] && k < sizeof zlib_table / sizeof zlib_table[0]; k++) if (!scmp(zlib_table[k].name, imp_name(i))) { handler[i] = zlib_table[k].fn; break; }
 		for (k = 0; !handler[i] && k < sizeof ax_table / sizeof ax_table[0]; k++) if (!scmp(ax_table[k].name, imp_name(i))) { handler[i] = ax_table[k].fn; break; }
+		for (k = 0; !handler[i] && k < sizeof act_table / sizeof act_table[0]; k++) if (!scmp(act_table[k].name, imp_name(i))) { handler[i] = act_table[k].fn; break; }
 	}
 	for (i = 0; i < H->nd; i++) {
 		u32 *slot = (u32 *)dimp_addr(i);
@@ -950,7 +961,7 @@ int rt_main(void)
 			{ "GroupSys", 0x00500000 }, { "GroupGfx", 0x00600000 }, { "GroupRes", 0x01700000 },
 			{ "GroupSnd", 0x00100000 }, { "GroupScene", 0x00800000 }, { "GroupMii", 0x00200000 },
 		};
-		static const u32 big[6] = { 0x3600000, 0x6000000, 0x6000000, 0x4000000, 0x4000000, 0x1000000 };
+		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
 		for (ad = H->base; ad < H->base + H->size - 48 && !tab; ad += 4) {
 			u32 *w = (u32 *)ad;
@@ -977,6 +988,17 @@ int rt_main(void)
 		}
 		LOG(n ? "texture allocator resized (64 MB -> 7 MB)" : "!! texture allocator pattern not found");
 	}
+	/* TexHeap (title icons in the menu's scene) asks for 75 MB; icons are 4-bit Wii textures
+	   here; 24 MB holds its icon pools. Pattern: stw r0,0xc(r1); lis r3,0x4b0; stw r28,0x10(r1) */
+	{
+		u32 ad, n = 0;
+		for (ad = H->base; ad < H->base + H->size - 12; ad += 4) {
+			u32 *w = (u32 *)ad;
+			if (!bigmem && w[0] == 0x9001000c && w[1] == 0x3c6004b0 && w[2] == 0x93810010) { w[1] = 0x3c600180; n++; }
+		}
+		LOG(n ? "TexHeap resized (75 MB -> 24 MB)" : "!! TexHeap pattern not found");
+	}
+
 	/* Spin-waits written for three cores: a thread polls flags that other cores' threads clear.
 	   With one core they must yield, so the polling branch goes through OSYieldThread. */
 	{

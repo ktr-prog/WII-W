@@ -15,12 +15,19 @@ static int gx2_is_recordable(u32 id);
 static u64 gx2_record(u32 id, u32 *a, double *f)
 {
 	struct dlrec *r;
-	if (dl.used + sizeof *r > dl.size) return 0;
+	u32 extra = 0;
+	const char *n = imp_name(id);
+	/* uniform data is copied into the list (the caller's buffer is usually on its stack) */
+	int copy = !scmp(n, "GX2SetVertexUniformReg") || !scmp(n, "GX2SetPixelUniformReg") || !scmp(n, "GX2SetGeometryUniformReg");
+	if (copy) extra = (a[1] * 4 + 31) & ~31u;
+	if (dl.used + sizeof *r + extra > dl.size) return 0;
 	r = (struct dlrec *)(dl.buf + dl.used);
 	r->id = id;
+	r->pad = extra;
 	mcpy(r->a, a, 32);
 	mcpy(r->f, f, 48);
-	dl.used += sizeof *r;
+	if (copy && a[2]) mcpy((u8 *)(r + 1), (void *)a[2], a[1] * 4);
+	dl.used += sizeof *r + extra;
 	return 0;
 }
 
@@ -168,19 +175,52 @@ H(GX2GetSwapStatus)
 H(GX2CPUTimeToGPUTime) { UNUSED; return ((u64)a[0] << 32) | a[1]; }
 H(GX2GPUTimeToCPUTime) { UNUSED; return ((u64)a[0] << 32) | a[1]; }
 
+static void dump_threads(void)
+{
+	int i, k;
+	LOG("-- threads at frame 200:");
+	for (i = 0; i < MAXTHR; i++) if (thr[i].state != T_FREE) {
+		char b[200], *p = fmt_str(b, "   st ");
+		u32 sp = thr[i].c.r1;
+		p = fmt_dec(p, thr[i].state); p = fmt_str(p, " prio "); p = fmt_dec(p, thr[i].prio);
+		p = fmt_str(p, " wait "); p = fmt_hex(p, thr[i].waitobj, 8);
+		p = fmt_str(p, " bt");
+		for (k = 0; k < 10 && sp > 0x80000000 && sp < 0xCC000000; k++) {
+			u32 nsp = *(u32 *)sp;
+			if (nsp <= sp || nsp >= 0xCC000000) break;
+			*p++ = ' '; p = fmt_hex(p, *(u32 *)(nsp + 4), 8);
+			sp = nsp;
+		}
+		*p = 0;
+		LOG(b);
+	}
+}
+
 /* frame pacing: one menu frame per TV frame */
+/* Wait for the next TV frame. The thread sleeps until shortly before it, so the menu's other
+   threads (loading, workers) run meanwhile - on the Wii U they had their own cores. */
+static u64 next_vsync;
 static void wait_vsync(void)
 {
-	u16 prev, v;
-	u32 t0 = mftb();
-	if (sim) return;
-	prev = vi_r16(0x2c) & 0x7FF;
-	for (;;) {
-		v = vi_r16(0x2c) & 0x7FF;
-		if (v < prev) break;
-		prev = v;
-		if (mftb() - t0 > 40u * TB_PER_MS) break;
+	u64 now = tb64(), frame = TICKS_PER_SEC / 60;
+	if (!next_vsync || now > next_vsync + frame) next_vsync = now + frame;
+	if (cur && now + TICKS_PER_SEC / 1000 < next_vsync) {
+		cur->state = T_SLEEP;
+		cur->wake = next_vsync - (sim ? 0 : TICKS_PER_SEC / 1000);
+		schedule();
 	}
+	if (!sim) {                                /* line up with the real retrace */
+		u16 prev = vi_r16(0x2c) & 0x7FF, v;
+		u32 t0 = mftb();
+		for (;;) {
+			v = vi_r16(0x2c) & 0x7FF;
+			if (v < prev) break;
+			prev = v;
+			if (mftb() - t0 > 3u * TB_PER_MS) break;
+		}
+	}
+	now = tb64();
+	next_vsync = (now > next_vsync + frame / 2 ? now : next_vsync) + frame;
 }
 static void gx2_present(void);
 H(GX2WaitForVsync) { UNUSED; wait_vsync(); idle_poll(); return 0; }
@@ -189,6 +229,9 @@ H(GX2SwapScanBuffers)
 	UNUSED;
 	gx2_present();
 	gx2_frames++;
+	gx2_trace = sim && *(volatile u32 *)0x80003F08 == gx2_frames;
+	if (gx2_trace) LOG("-- frame trace on");
+	if (sim && gx2_frames == 200) dump_threads();
 	if (gx2_frames <= 3 || gx2_frames % 60 == 0) {
 		char b[96], *p = fmt_str(b, "frame ");
 		p = fmt_dec(p, (s32)gx2_frames); p = fmt_str(p, ": draws "); p = fmt_dec(p, (s32)gx2_draws_frame);
@@ -211,13 +254,22 @@ static u64 gx2_replay(u32 buf, u32 size)
 {
 	u32 o;
 	dl_replaying++;
-	for (o = 0; o + sizeof(struct dlrec) <= size; o += sizeof(struct dlrec)) {
+	for (o = 0; o + sizeof(struct dlrec) <= size; o += sizeof(struct dlrec) + ((struct dlrec *)(buf + o))->pad) {
 		struct dlrec *r = (struct dlrec *)(buf + o);
 		u32 aa[8];
 		double ff[8];
+		if (r->id == 0xFFFFFFFF) continue;
 		mcpy(aa, r->a, 32);
 		mcpy(ff, r->f, 48);
+		if (r->pad) aa[2] = (u32)(r + 1);
 		ff[6] = ff[7] = 0;
+		if (gx2_trace && r->id < H->nf) {
+			char b[160], *p = fmt_str(b, "    > ");
+			int k;
+			p = fmt_str(p, imp_name(r->id));
+			for (k = 0; k < 6; k++) { *p++ = ' '; p = fmt_hex(p, aa[k], 8); }
+			LOG(b);
+		}
 		if (r->id < H->nf && handler[r->id]) handler[r->id](aa, ff, aa);
 	}
 	dl_replaying--;
@@ -245,9 +297,73 @@ H(GX2GetContextStateDisplayList)
 }
 H(GX2SetContextState) { UNUSED; return 0; }
 
+/* ---- render state ---- */
+static struct {
+	u32 fs, vs, ps;
+	u32 vsc[256 * 4], psc[256 * 4];            /* uniform registers (floats as words) */
+	u32 vub[16], pub[16];                      /* uniform blocks: buffer pointers */
+	u32 vubsz[16], pubsz[16];
+	u32 tex[16], samp[16];
+	u32 ab[16], absz[16], abstride[16];        /* attribute buffers */
+	u32 blend[8], colorctl[4], depth[8], alphatest[3];
+	u32 cb, viewport[6], scissor[4];
+} st;
+H(GX2SetFetchShader) { UNUSED; st.fs = a[0]; return 0; }
+H(GX2SetVertexShader) { UNUSED; st.vs = a[0]; return 0; }
+H(GX2SetPixelShader) { UNUSED; st.ps = a[0]; return 0; }
+H(GX2SetVertexUniformReg) { UNUSED; if (a[0] + a[1] <= 1024 && a[2]) mcpy(&st.vsc[a[0]], (void *)a[2], a[1] * 4); return 0; }
+H(GX2SetPixelUniformReg) { UNUSED; if (a[0] + a[1] <= 1024 && a[2]) mcpy(&st.psc[a[0]], (void *)a[2], a[1] * 4); return 0; }
+H(GX2SetVertexUniformBlock) { UNUSED; if (a[0] < 16) { st.vub[a[0]] = a[2]; st.vubsz[a[0]] = a[1]; } return 0; }
+H(GX2SetPixelUniformBlock) { UNUSED; if (a[0] < 16) { st.pub[a[0]] = a[2]; st.pubsz[a[0]] = a[1]; } return 0; }
+H(GX2SetPixelTexture) { UNUSED; if (a[1] < 16) st.tex[a[1]] = a[0]; return 0; }
+H(GX2SetPixelSampler) { UNUSED; if (a[1] < 16) st.samp[a[1]] = a[0]; return 0; }
+H(GX2SetAttribBuffer) { UNUSED; if (a[0] < 16) { st.absz[a[0]] = a[1]; st.abstride[a[0]] = a[2]; st.ab[a[0]] = a[3]; } return 0; }
+H(GX2SetBlendControl) { UNUSED; mcpy(st.blend, a, 32); return 0; }
+H(GX2SetColorControl) { UNUSED; mcpy(st.colorctl, a, 16); return 0; }
+H(GX2SetDepthStencilControl) { UNUSED; mcpy(st.depth, a, 32); return 0; }
+H(GX2SetAlphaTest) { UNUSED; st.alphatest[0] = a[0]; st.alphatest[1] = a[1]; st.alphatest[2] = (u32)0; (void)f; return 0; }
+H(GX2SetColorBuffer) { UNUSED; st.cb = a[0]; return 0; }
+
+/* harness: dump everything one draw uses, for offline work on the renderer */
+static void sim_dump(const char *name, u32 addr, u32 len)
+{
+	u32 o;
+	if (!sim || !addr || !len) return;
+	for (o = 0; o < len; o += 0x8000) {
+		u32 n = len - o > 0x8000 ? 0x8000 : len - o;
+		sim_call(3, name, o, n, addr + o, 0, 0);
+	}
+}
+static void dump_draw(u32 n, u32 *a)
+{
+	char d[64], b[96], *p;
+	int k;
+	p = fmt_str(d, "draw"); p = fmt_dec(p, (s32)n); *p = 0;
+#define DN(x) (fmt_str(fmt_str(fmt_str(b, d), "/"), x), b)
+	sim_dump(DN("args"), (u32)a, 32);
+	sim_dump(DN("vs"), st.vs, 0x134);
+	if (st.vs) sim_dump(DN("vs.bin"), *(u32 *)(st.vs + 0xD4), *(u32 *)(st.vs + 0xD0));
+	sim_dump(DN("ps"), st.ps, 0x100);
+	if (st.ps) sim_dump(DN("ps.bin"), *(u32 *)(st.ps + 0xA8), *(u32 *)(st.ps + 0xA4));
+	sim_dump(DN("fs"), st.fs, 0x20);
+	if (st.fs) sim_dump(DN("fs.attr"), *(u32 *)(st.fs + 4), *(u32 *)(st.fs + 16) * 0x24);
+	sim_dump(DN("vsc"), (u32)st.vsc, sizeof st.vsc);
+	sim_dump(DN("psc"), (u32)st.psc, sizeof st.psc);
+	for (k = 0; k < 4; k++) if (st.ab[k]) { char nm[8] = "ab0"; nm[2] = (char)('0' + k); sim_dump(DN(nm), st.ab[k], st.absz[k]); }
+	sim_dump(DN("st"), (u32)&st, sizeof st);
+	for (k = 0; k < 2; k++) if (st.tex[k]) {
+		char nm[8] = "tex0"; nm[3] = (char)('0' + k);
+		sim_dump(DN(nm), st.tex[k], 0x9C);
+		nm[0] = 'i'; nm[1] = 'm'; nm[2] = 'g';
+		sim_dump(DN(nm), *(u32 *)(st.tex[k] + 0x24), *(u32 *)(st.tex[k] + 0x20));
+	}
+	if (a[3] && a[1]) sim_dump(DN("idx"), a[3], a[1] * 4);
+#undef DN
+}
+
 /* draws and clears: counted for now */
-H(GX2DrawEx) { UNUSED; gx2_draws++; gx2_draws_frame++; return 0; }
-H(GX2DrawIndexedEx) { UNUSED; gx2_draws++; gx2_draws_frame++; return 0; }
+H(GX2DrawEx) { UNUSED; gx2_draws++; gx2_draws_frame++; if (gx2_trace) dump_draw(gx2_draws_frame, a); return 0; }
+H(GX2DrawIndexedEx) { UNUSED; gx2_draws++; gx2_draws_frame++; if (gx2_trace) dump_draw(gx2_draws_frame, a); return 0; }
 H(GX2ClearColor) { UNUSED; gx2_clears++; return 0; }
 H(GX2ClearBuffersEx) { UNUSED; gx2_clears++; return 0; }
 H(GX2ClearDepthStencilEx) { UNUSED; return 0; }
@@ -265,6 +381,10 @@ static const struct hentry gx2_table[] = {
 	GE(GX2CPUTimeToGPUTime), GE(GX2GPUTimeToCPUTime), GE(GX2WaitForVsync), GE(GX2SwapScanBuffers),
 	GE(GX2DrawDone), GE(GX2Flush), GE(GX2BeginDisplayListEx), GE(GX2EndDisplayList), GE(GX2GetCurrentDisplayList),
 	GE(GX2GetDisplayListWriteStatus), GE(GX2CallDisplayList), GE(GX2DirectCallDisplayList),
+	GE(GX2SetFetchShader), GE(GX2SetVertexShader), GE(GX2SetPixelShader), GE(GX2SetVertexUniformReg),
+	GE(GX2SetPixelUniformReg), GE(GX2SetVertexUniformBlock), GE(GX2SetPixelUniformBlock), GE(GX2SetPixelTexture),
+	GE(GX2SetPixelSampler), GE(GX2SetAttribBuffer), GE(GX2SetBlendControl), GE(GX2SetColorControl),
+	GE(GX2SetDepthStencilControl), GE(GX2SetAlphaTest), GE(GX2SetColorBuffer),
 	GE(GX2SetupContextStateEx), GE(GX2SetupContextState), GE(GX2GetContextStateDisplayList), GE(GX2SetContextState),
 	GE(GX2DrawEx), GE(GX2DrawIndexedEx), GE(GX2ClearColor), GE(GX2ClearBuffersEx), GE(GX2ClearDepthStencilEx),
 };
