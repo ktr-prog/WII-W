@@ -194,6 +194,11 @@ def shrink_fres(raw):
     return bytes(out)
 
 
+import os, sharcstrip
+_keep = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shader_keep.txt")
+KEEP_SHADERS = sharcstrip.load_keep(_keep) if os.path.exists(_keep) else None
+
+
 def process(name, data):
     comp = data[:4] == b"Yaz0"
     yalign = struct.unpack(">I", data[8:12])[0] if comp else 0
@@ -215,6 +220,10 @@ def process(name, data):
         if len(out) == len(raw) and out == raw:
             return data
         return yaz0_compress(out, align=yalign) if comp else out
+    if raw[:4] == b"BAHS" and KEEP_SHADERS:
+        out = sharcstrip.strip(raw, KEEP_SHADERS)
+        stats["shader_in"] = stats.get("shader_in", 0) + len(raw); stats["shader_out"] = stats.get("shader_out", 0) + len(out)
+        return yaz0_compress(out, align=yalign) if comp else out
     if (name or "").endswith(".bflim") and raw[-0x28:-0x24] == b"FLIM":
         out = shrink_bflim(raw)
         return yaz0_compress(out, align=yalign) if comp else out
@@ -228,7 +237,7 @@ def main():
     out = process(src, d)
     open(dst, "wb").write(out)
     print(f"{src}: {len(d) / 1e6:.2f} MB -> {len(out) / 1e6:.2f} MB, {stats['tex']} textures "
-          f"{stats['in'] / 1e6:.2f} MB -> {stats['out'] / 1e6:.2f} MB, {time.time() - t:.0f} s")
+          f"{stats['in'] / 1e6:.2f} MB -> {stats['out'] / 1e6:.2f} MB, {time.time() - t:.0f} s, shaders {stats.get('shader_in', 0) / 1e6:.2f} MB -> {stats.get('shader_out', 0) / 1e6:.2f} MB")
 
 
 if __name__ == "__main__":

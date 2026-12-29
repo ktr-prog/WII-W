@@ -993,6 +993,19 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 		p = fmt_str(p, target_drawn(st.cb) ? " drawn-target" : " other");
 		LOG(b);
 	}
+	if (sim && *(volatile u32 *)0x80003F18 && st.vs && st.ps) {         /* harness: log shaders that draw */
+		static u32 seen[1024]; static int nseen;
+		u32 pr[2], sz[2], j, h, w;
+		pr[0] = ((u32 *)st.vs)[53]; sz[0] = ((u32 *)st.vs)[52];
+		pr[1] = ((u32 *)st.ps)[42]; sz[1] = ((u32 *)st.ps)[41];
+		for (k = 0; k < 2; k++) {
+			for (j = 0; j < (u32)nseen && seen[j] != pr[k]; j++) ;
+			if (j < (u32)nseen || nseen >= 1024 || !pr[k]) continue;
+			seen[nseen++] = pr[k];
+			for (h = 0x811c9dc5, j = 0; j + 4 <= sz[k] && j < 0x10000; j += 4) { w = *(u32 *)(pr[k] + j); h = (h ^ w) * 0x01000193; }
+			{ char b[96], *q = fmt_str(b, k ? "SHADER ps " : "SHADER vs "); q = fmt_hex(q, sz[k], 8); q = fmt_str(q, " "); q = fmt_hex(q, h, 8); LOG(b); }
+		}
+	}
 	if (sim && *(volatile u32 *)0x80003F14) return;                      /* harness: rendering off */
 	if (!target_drawn(st.cb) || !st.vs || !st.ps) { rskipped++; return; }
 	mset(&d, 0, sizeof d);
