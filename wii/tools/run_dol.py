@@ -101,6 +101,15 @@ ps = PairedSingles(uc)
 for wa in [int(x, 16) for x in os.environ.get("WATCH", "").split(",") if x]:
     def _w(u, access, addr, size, value, ud):
         print(f"WATCH write {addr:#x} size {size} value {value:#x} pc={u.reg_read(UC_PPC_REG_PC):#x} lr={u.reg_read(UC_PPC_REG_LR):#x}", flush=True)
+        if os.environ.get("WATCHBT"):
+            sp = u.reg_read(UC_PPC_REG_1); ch = []
+            for _ in range(int(os.environ["WATCHBT"])):
+                try:
+                    nsp = struct.unpack(">I", u.mem_read(sp, 4))[0]
+                    if not nsp: break
+                    ch.append(f"{struct.unpack('>I', u.mem_read(nsp + 4, 4))[0]:#x}"); sp = nsp
+                except Exception: break
+            print("   bt " + " ".join(ch), flush=True)
     uc.hook_add(UC_HOOK_MEM_WRITE, _w, begin=wa, end=wa + 3)
 from unicorn import UC_HOOK_CODE
 for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
@@ -115,6 +124,10 @@ for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
         if cond:
             r, _, v = cond.partition("=")
             if u.reg_read(UC_PPC_REG_0 + int(r[1:])) != int(v, 0): return
+        ge = os.environ.get("BPGE")                # e.g. r3=0x10000
+        if ge:
+            r, _, v = ge.partition("=")
+            if u.reg_read(UC_PPC_REG_0 + int(r[1:])) < int(v, 0): return
         regs = [u.reg_read(UC_PPC_REG_0 + i) for i in range(3, 9)]
         print(f"BP {a:#x}: " + " ".join(f"r{i+3}={v:#x}" for i, v in enumerate(regs)) + " | " +
               " ".join(f"r{i}={u.reg_read(UC_PPC_REG_0 + i):#x}" for i in range(24, 32)) +

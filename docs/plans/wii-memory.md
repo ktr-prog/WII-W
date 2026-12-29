@@ -1,0 +1,31 @@
+# Wii U Menu on the Wii: memory budget
+
+Measured in the harness (BIGMEM, NORENDER, frame loop reached, ~1500 frames).
+The Wii has about 50 MB of MEM2 and 11 MB of MEM1 for the menu.
+
+## Done
+- GPU work buffer (triple-buffered, 0x808ea5b4): 24 MB -> 3 MB, frame loop still fine.
+- Keyboard (swkbd) work memory: 26 MB -> 64 KB.
+- Error viewer and download-app heaps must keep their sizes (the menu measures
+  the error viewer heap; the download-app heap is used for other things).
+- Mii slot count (0xd5 = 213) cannot be lowered: 0xd5 is hard-coded in the plaza code.
+
+## Big allocations still in the way (sead allocator 0x8082d3a4, size >= 32 KB)
+| MB | Caller | What |
+|---:|---|---|
+| 32.2 | 0x8047bcc8 (112x) | resource files loaded/decompressed (Res group) |
+| 32.0 | 0x808ea480 | DynamicTextureAllocator MEM2 part (already 4 MB outside BIGMEM) |
+| 11.4 | 0x80833b50 (10x) | packs Men.pack/Men2.pack, resident |
+| 7.5 | 0x804e3004 (12x) | scene |
+| 6.4 | 0x808616b8 | ? |
+| 5.7 | 0x8047bcc8 (8x) | more resource files |
+| 4.6 | 0x8066bab8 | ? |
+| 4.0+3.0+3.0 | 0x809474xx-0x8094786c | agl/gsys init |
+
+Largest resource files: agl_technique.sharcfb (7.0 MB), gsys_system.sharcfb (4.2 MB).
+
+## Next
+1. Strip unused shader programs from agl_technique / gsys_system (log used programs in the harness).
+2. Replace bootSound.btsnd (1.7 MB) with a short silent one.
+3. Find what 0x808616b8, 0x8066bab8 and 0x804e3004 allocate.
+4. Retry the real memory layout (no BIGMEM) and fix failures one by one.
