@@ -913,6 +913,23 @@ static void lyt_text_cap(void)
 	LOG("layout text buffers capped");
 }
 
+/* A scene object keeps a pool of 8000 entries of 0x70 bytes (875 KB); 1024 do here. Its class
+   (0x804d4e00-0x804d9b00) compares indices with 8000 everywhere: those immediates change too. */
+#define POOL_N 0x400
+static void pool_shrink(void)
+{
+	u32 a, n = 0;
+	if (*(u32 *)0x804d4e48 != 0x3c60000e || *(u32 *)0x804d4e4c != 0x3863ac00) { LOG("!! pool pattern not found"); return; }
+	*(u32 *)0x804d4e48 = 0x3c600000 | ((POOL_N * 0x70 + 0x8000) >> 16);          /* lis r3, hi */
+	*(u32 *)0x804d4e4c = 0x38630000 | ((POOL_N * 0x70) & 0xFFFF);                /* addi r3, r3, lo */
+	for (a = 0x804d4e00; a < 0x804d9b00; a += 4) {
+		u32 w = *(u32 *)a, op = w >> 26, ra = (w >> 16) & 31;
+		if ((w & 0xFFFF) == 0x1f40 && ((op == 14 && ra == 0) || op == 10 || op == 11)) { *(u32 *)a = (w & 0xFFFF0000) | POOL_N; n++; }
+	}
+	flush_range(0x804d4e00, 0x4d00); icache_range(0x804d4e00, 0x4d00);
+	logf_("scene pool 8000 -> 1024 entries, constants:", 0, 0, n, 2);
+}
+
 /* The menu creates its six group heaps from the sead root heap (all of MEM2). GroupSys goes to
    MEM1 instead (sead::ExpHeap::create(address, size, name, opt)), so MEM2 holds the other five. */
 #define GROUP_STUB_ID 0x7F00
@@ -1150,6 +1167,7 @@ int rt_main(void)
 			{ 0x80617400, 0x38603440, 0x38600400 },     /* ... and their 13 KB side buffers -> 1 KB */
 			{ 0x80617570, 0x3c60002a, 0x3c600001 },     /* boot image decode buffers (TV 2.8 MB, GamePad 1.2 MB) -> 80 KB / 50 KB: */
 			{ 0x8061758c, 0x3c600013, 0x3c600001 },     /* only used when a title starts */
+			{ 0x806176a0, 0x3c60003e, 0x3c600001 },     /* boot image source buffer 3.8 MB -> 39 KB (title start only) */
 			{ 0x8061960c, 0x39600058, 0x39600004 },     /* title icon slots 88 -> 4 (82 KB each; Wii channels show names) */
 			{ 0x8057b16c, 0x4bf9c495, 0x38600000 },     /* Miiverse (Olive) data: not created (39 MB) ... */
 			{ 0x8057b174, 0x4bf9c5b1, 0x60000000 },     /* ... nor started */
@@ -1184,6 +1202,7 @@ int rt_main(void)
 		logf_("spin-wait loops patched to yield:", 0, 0, n, 2);
 	}
 	olive_guard();
+	pool_shrink();
 	lyt_text_cap();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */
 	if (!bigmem && *(u32 *)0x8044966c == (0x48000001 | ((0x80848850 - 0x8044966c) & 0x03FFFFFC))) {
