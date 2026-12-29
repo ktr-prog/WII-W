@@ -867,13 +867,68 @@ static hle_fn find_handler(const char *name)
 	return f;
 }
 
+/* Miiverse (Olive) is not created (its data takes 39 MB); the calls into it from the menu's
+   Olive holder return 0 for a missing object: each wrapper entry jumps to a thunk
+   "cmpwi r3,0; beqlr; <first instruction>; b entry+4". */
+static const u32 olive_entries[] = {
+	0x80517724, 0x8051772c, 0x80517734, 0x80517750, 0x8051776c, 0x805177b0, 0x805177f4, 0x8051783c,
+	0x80517878, 0x805178bc, 0x80517900, 0x80517944, 0x80517a10, 0x80517a1c, 0x80517a9c, 0x80517aa4,
+	0x80517aac, 0x80517ab4, 0x80517abc, 0x80517ac4, 0x80517b04, 0x80517b10, 0x80517b1c, 0x80517b28,
+	0x80517b34, 0x80517b4c, 0x80517b80, 0x80517b90, 0x80517bc4, 0x80517bd4,
+};
+static u32 olive_thunk[sizeof olive_entries / sizeof olive_entries[0]][4] __attribute__((aligned(32)));
+static void olive_guard(void)
+{
+	u32 i;
+	for (i = 0; i < sizeof olive_entries / sizeof olive_entries[0]; i++) {
+		u32 e = olive_entries[i], *t = olive_thunk[i];
+		t[0] = 0x2c030000;                                   /* cmpwi r3, 0 */
+		t[1] = 0x4d820020;                                   /* beqlr */
+		t[2] = *(u32 *)e;
+		t[3] = 0x48000000 | ((e + 4 - (u32)&t[3]) & 0x03FFFFFC);
+		*(u32 *)e = 0x48000000 | (((u32)t - e) & 0x03FFFFFC);
+		flush_range((u32)t, 16); icache_range((u32)t, 16);
+		flush_range(e, 4); icache_range(e, 4);
+	}
+	LOG("Miiverse calls guarded");
+}
+
 /* The menu creates its six group heaps from the sead root heap (all of MEM2). GroupSys goes to
    MEM1 instead (sead::ExpHeap::create(address, size, name, opt)), so MEM2 holds the other five. */
 #define GROUP_STUB_ID 0x7F00
 static u32 group_stub[2] __attribute__((aligned(32)));
 static int sysgrp_done;
-static u64 group_create(u32 *a)
+/* other sead heaps the menu creates with fixed sizes (return address of the create call -> size
+   on real memory); measured in the harness */
+/* Heaps the Mii Plaza and the TV screens never touch shrink to req / div (at least min). */
+static const struct { u32 lr, min, div; } heap_fit[] = {
+	{ 0x804f108c, 0x10000, 64 },    /* 61 MB, 6.2 MB, 5.6 MB (nested) */
+	{ 0x8057b228, 0x40000, 0 },     /* 46 MB TopicDataHolder (Miiverse) */
+	{ 0x8057b4ec, 0x40000, 0 },     /* 41 MB OliveHeap (Miiverse) */
+	{ 0x80664d9c, 0x40000, 0 },     /* 10 MB */
+	{ 0x804c6fac, 0x40000, 0 },     /* 8 MB */
+	{ 0x80617534, 0x40000, 0 },     /* 7 MB */
+	{ 0x804e0b20, 0x50000, 0 },     /* 6.1 MB, holds the next one */
+	{ 0x804e0b60, 0x40000, 0 },     /* 6.1 MB */
+	{ 0x8057b2f8, 0x40000, 0 },     /* 5 MB */
+	{ 0x8057b3bc, 0x40000, 0 },     /* 5 MB */
+	{ 0x8057b480, 0x40000, 0 },     /* 5 MB */
+	{ 0x80617620, 0x40000, 0 },     /* 3.5 MB */
+	{ 0x8061d048, 0x40000, 0 },     /* 3 MB */
+	{ 0x8061d080, 0x40000, 0 },     /* 2 MB */
+	{ 0x80617664, 0x40000, 0 },     /* 1.65 MB */
+	{ 0x80575d90, 0x20000, 0 },     /* 1 MB x5 */
+};
+static u64 group_create(u32 *a, u32 lr)
 {
+	u32 i;
+	for (i = 0; i < sizeof heap_fit / sizeof heap_fit[0]; i++)
+		if (heap_fit[i].lr == lr) {
+			u32 n = heap_fit[i].div ? a[0] / heap_fit[i].div : heap_fit[i].min;
+			if (n < heap_fit[i].min) n = heap_fit[i].min;
+			if (a[0] > n) a[0] = n;
+			break;
+		}
 	if (!sysgrp_done && a[0] == MEM1_SYSGRP_SIZE) {
 		sysgrp_done = 1;
 		LOG("GroupSys heap placed in MEM1");
@@ -884,7 +939,7 @@ static u64 group_create(u32 *a)
 
 u64 hle_dispatch(u32 id, u32 *a, double *f, u32 *stk)
 {
-	if (id == GROUP_STUB_ID) return group_create(a);
+	if (id == GROUP_STUB_ID) return group_create(a, ((u32 *)stk)[-1]);
 	hle_fn fn = 0;
 	const char *name;
 	ncalls++;
@@ -1053,6 +1108,8 @@ int rt_main(void)
 			{ 0x808d3844, 0x7c0a3830, 0x39400100 },     /* (the counts are rounded to powers of two first) */
 			{ 0x808d38dc, 0x7c065830, 0x38c00400 },
 			{ 0x80465ca0, 0x39600800, 0x39600400 },     /* font glyph cache 2048x2048 -> 1024x1024 (4 MB -> 1 MB) */
+			{ 0x8057b16c, 0x4bf9c495, 0x38600000 },     /* Miiverse (Olive) data: not created (39 MB) ... */
+			{ 0x8057b174, 0x4bf9c5b1, 0x60000000 },     /* ... nor started */
 			{ 0x808dbd5c, 0x3c600005, 0x3c600002 },     /* gsys work buffers (x4): 320 KB -> 128 KB */
 			{ 0x808d3928, 0x7ce83030, 0x39000020 },     /* gsys contexts 128 -> 32 (22 KB each) */
 			{ 0x808d393c, 0x7d684830, 0x39000020 },     /* ... 512 KB -> 128 KB: 1.6 MB -> 0.4 MB each */
@@ -1083,6 +1140,7 @@ int rt_main(void)
 		}
 		logf_("spin-wait loops patched to yield:", 0, 0, n, 2);
 	}
+	olive_guard();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */
 	if (!bigmem && *(u32 *)0x8044966c == (0x48000001 | ((0x80848850 - 0x8044966c) & 0x03FFFFFC))) {
 		group_stub[0] = 0x39600000 | GROUP_STUB_ID;                                  /* li r11, id */
@@ -1090,6 +1148,12 @@ int rt_main(void)
 		flush_range((u32)group_stub, 8); icache_range((u32)group_stub, 8);
 		*(u32 *)0x8044966c = 0x48000001 | (((u32)group_stub - 0x8044966c) & 0x03FFFFFC);
 		flush_range(0x8044966c, 4); icache_range(0x8044966c, 4);
+		for (k = 0; k < sizeof heap_fit / sizeof heap_fit[0]; k++) {
+			u32 site = heap_fit[k].lr - 4;
+			if (!heap_fit[k].lr || *(u32 *)site != (0x48000001 | ((0x80848850 - site) & 0x03FFFFFC))) continue;
+			*(u32 *)site = 0x48000001 | (((u32)group_stub - site) & 0x03FFFFFC);
+			flush_range(site, 4); icache_range(site, 4);
+		}
 		LOG("group heap creation hooked");
 	}
 	flush_range(H->base, H->size);

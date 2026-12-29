@@ -201,7 +201,8 @@ def heap_write():
         for h, (size, lr, mf) in rows:
             sz = struct.unpack(">I", uc.mem_read(h + 0x1c, 4))[0]
             used = sz - (mf if mf is not None else sz)
-            f.write(f"{h:#x} lr {lr:#x} size {sz / 1048576:8.2f} MB peak used {used / 1048576:8.2f} MB\n")
+            vt = struct.unpack(">I", uc.mem_read(h + 0xc, 4))[0]
+            f.write(f"{h:#x} lr {lr:#x} size {sz / 1048576:8.2f} MB peak used {used / 1048576:8.2f} MB vt {vt:#x} req {size:#x}\n")
 
 pc = syms["rt_main"]
 uc.reg_write(UC_PPC_REG_LR, 0x80003F80)
@@ -271,7 +272,8 @@ if heaps:
         for h, (size, lr, mf) in rows:
             sz = struct.unpack(">I", uc.mem_read(h + 0x1c, 4))[0]
             used = sz - (mf if mf is not None else sz)
-            f.write(f"{h:#x} lr {lr:#x} size {sz / 1048576:8.2f} MB peak used {used / 1048576:8.2f} MB\n")
+            vt = struct.unpack(">I", uc.mem_read(h + 0xc, 4))[0]
+            f.write(f"{h:#x} lr {lr:#x} size {sz / 1048576:8.2f} MB peak used {used / 1048576:8.2f} MB vt {vt:#x} req {size:#x}\n")
     print("heapstat written")
 if os.environ.get("MEMMAP") and os.environ.get("BIGMEM"):
     import numpy as _np
