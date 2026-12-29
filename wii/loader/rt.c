@@ -88,7 +88,7 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 /* memory                                                                                        */
 /* --------------------------------------------------------------------------------------------- */
 #define MEM2_START 0x90100000u
-#define MEM2_END 0x93300000u
+#define MEM2_END 0x933C0000u              /* IOS keeps 0x933E0000 and up */
 #define MEM1_FREE_START 0x80C00000u      /* MEM1 behind the menu image: second region of the main heap */
 #define MEM1_FREE_END 0x81300000u
 #define MEM1_FRM_START 0x81300000u       /* MEM1 base heap (frame heap) */
@@ -924,11 +924,11 @@ int rt_main(void)
 		exph_add_region(heap_mem2, MEM2_START, MEM2_END - MEM2_START);
 	} else heap_mem2 = exph_create(MEM2_START, MEM2_END - MEM2_START);
 	heap_mem1 = 0;
-	exph_add_region(heap_mem2, MEM1_FREE_START, MEM1_FREE_END - MEM1_FREE_START);
+	exph_add_region(heap_mem2, MEM1_FREE_START + 0x200000, MEM1_FREE_END - MEM1_FREE_START - 0x200000);
 	base_heap[0] = frmh_make(MEM1_FRM_START, MEM1_FRM_END - MEM1_FRM_START);      /* MEM1: frame heap */
 	if (bigmem) base_heap[0] = frmh_make((u32)exph_alloc(heap_mem2, 0x2400000, 64), 0x2400000);   /* like the Wii U's */
 	base_heap[1] = (u32)heap_mem2;                                                  /* MEM2: expanded heap */
-	base_heap[8] = frmh_make((u32)exph_alloc(heap_mem2, 0x00200000, 64), 0x00200000);  /* foreground bucket */
+	base_heap[8] = frmh_make(MEM1_FREE_START, 0x00200000);                        /* foreground bucket (MEM1, keeps MEM2 in one piece) */
 	sysinfo[0] = 243000000; sysinfo[1] = 0; sysinfo[2] = 729000000;    /* bus clock, core clock */
 
 	/* resolve imports */
@@ -962,8 +962,8 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00400000 }, { "GroupGfx", 0x00900000 }, { "GroupRes", 0x01a00000 },
-			{ "GroupSnd", 0x00080000 }, { "GroupScene", 0x00600000 }, { "GroupMii", 0x00180000 },
+			{ "GroupSys", 0x00400000 }, { "GroupGfx", 0x00a80000 }, { "GroupRes", 0x01880000 },
+			{ "GroupSnd", 0x00100000 }, { "GroupScene", 0x00800000 }, { "GroupMii", 0x00100000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
@@ -1011,7 +1011,8 @@ int rt_main(void)
 			{ 0x8067e894, 0x3c600160, 0x3c600001 },     /* erreula: work memory size */
 			{ 0x8076536c, 0x546007ff, 0x3c600001 },     /* swkbd: work memory size ... */
 			{ 0x80765370, 0x39800000, 0x4e800020 },     /* ... and return */
-			{ 0x808ea5b4, 0x801c02b4, 0x3c000008 },     /* gfx triple-buffered GPU work buffer: 24 MB -> 3 MB */
+			{ 0x808ea5b4, 0x801c02b4, 0x3c000008 },
+			{ 0x808ea3d8, 0x801c02ac, 0x3c000040 },     /* agl work heap: 8 MB -> 4 MB */     /* gfx triple-buffered GPU work buffer: 24 MB -> 3 MB */
 			/* drmapp's 8 MB heap is used by the menu itself for other things: left alone */
 		};
 		unsigned q, n = 0;

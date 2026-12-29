@@ -1,0 +1,11 @@
+Men Common/Layout/ConfigPict_00.szs
+Men Common/Layout/BtnDialogWiiMode.szs
+Men Common/Layout/DText.szs
+Men2 Common/Layout/BtnTextFlatSub.szs
+Men2 Common/Model/MiiBodySpecial.szs
+Men2 Common/Model/Upsampling.szs
+Men2 Common/Model/MiiBodyGold.szs
+Men2 Common/Model/MiiBodyMiddle.szs
+Men2 Common/Effect/MenScene.szs
+Men2 Common/Env/Men.szs
+Men2 Common/Model/BannerSysTex.szs

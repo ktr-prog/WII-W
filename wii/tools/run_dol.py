@@ -167,6 +167,34 @@ if os.environ.get("TRACEALL"):              # start,end: log every HLE call betw
     _ta, _tb = [int(x, 16) for x in os.environ["TRACEALL"].split(",")]
     uc.hook_add(UC_HOOK_CODE, lambda u, a, s, d: u.mem_write(0x80003F0C, b"\0\0\0\1"), begin=_ta, end=_ta)
     uc.hook_add(UC_HOOK_CODE, lambda u, a, s, d: u.mem_write(0x80003F0C, b"\0\0\0\0"), begin=_tb, end=_tb)
+# HEAPSTAT: peak use of every sead heap (sead::ExpHeap free list: sentinel @0x94, node offset @0xa0,
+# block size @+8; heap start @0x18, size @0x1c). Heaps are created by 0x80848850(size, ...).
+heaps = {}                    # heap -> [size, lr, min free]
+if os.environ.get("HEAPSTAT"):
+    _pend = {}; _hooked = set()
+    def _ret(u, a, s_, d):
+        if _pend.get(a):
+            size = _pend[a].pop(0); h = u.reg_read(UC_PPC_REG_3)
+            if h: heaps[h] = [size, a, None]
+    def _create(u, a, s_, d):
+        lr = u.reg_read(UC_PPC_REG_LR); _pend.setdefault(lr, []).append(u.reg_read(UC_PPC_REG_3))
+        if lr not in _hooked:
+            _hooked.add(lr); u.hook_add(UC_HOOK_CODE, _ret, begin=lr, end=lr)
+    uc.hook_add(UC_HOOK_CODE, _create, begin=0x80848850, end=0x80848850)
+def heap_scan():
+    for h, v in heaps.items():
+        try:
+            off, = struct.unpack(">I", uc.mem_read(h + 0xa0, 4)); sent = h + 0x94
+            node, = struct.unpack(">I", uc.mem_read(h + 0x98, 4)); free = 0; n = 0
+            while node != sent and n < 100000:
+                blk = node - off
+                free += struct.unpack(">I", uc.mem_read(blk + 8, 4))[0]
+                node, = struct.unpack(">I", uc.mem_read(node + 4, 4)); n += 1
+            if v[0] == 0: v[0] = struct.unpack(">I", uc.mem_read(h + 0x1c, 4))[0]
+            if v[2] is None or free < v[2]: v[2] = free
+        except Exception:
+            pass
+
 pc = syms["rt_main"]
 uc.reg_write(UC_PPC_REG_LR, 0x80003F80)
 executed = 0
@@ -180,6 +208,7 @@ while True:
         pc = uc.reg_read(UC_PPC_REG_PC)
         executed += CHUNK
         prof[pc & ~0xFF] = prof.get(pc & ~0xFF, 0) + 1
+        if heaps and executed % (CHUNK * 5) == 0: heap_scan()
         if any("OSPanic" in l for l in lines[-20:]) and len(lines) and lines[-1].startswith("  bt"):
             stuck = globals().get("stuck", 0) + 1; globals()["stuck"] = stuck
             if stuck > 3: break
@@ -227,6 +256,15 @@ while True:
         print("   bt " + " ".join(chain))
         break
 print(f"{len(lines)} log lines, {ps.count} paired-single ops")
+if heaps:
+    heap_scan()
+    rows = sorted(heaps.items(), key=lambda kv: -kv[1][0])
+    with open("/tmp/heapstat.txt", "w") as f:
+        for h, (size, lr, mf) in rows:
+            sz = struct.unpack(">I", uc.mem_read(h + 0x1c, 4))[0]
+            used = sz - (mf if mf is not None else sz)
+            f.write(f"{h:#x} lr {lr:#x} size {sz / 1048576:8.2f} MB peak used {used / 1048576:8.2f} MB\n")
+    print("heapstat written")
 if os.environ.get("MEMMAP") and os.environ.get("BIGMEM"):
     import numpy as _np
     out = []
