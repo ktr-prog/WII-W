@@ -1097,8 +1097,8 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00900000 }, { "GroupGfx", 0x01080000 }, { "GroupRes", 0x00f00000 },
-			{ "GroupSnd", 0x00280000 }, { "GroupScene", 0x00800000 }, { "GroupMii", 0x00200000 },
+			{ "GroupSys", 0x00900000 }, { "GroupGfx", 0x01100000 }, { "GroupRes", 0x00f00000 },
+			{ "GroupSnd", 0x00280000 }, { "GroupScene", 0x00800000 }, { "GroupMii", 0x001C0000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
@@ -1174,7 +1174,7 @@ int rt_main(void)
 			{ 0x808dbd5c, 0x3c600005, 0x3c600002 },     /* gsys work buffers (x4): 320 KB -> 128 KB */
 			{ 0x808d3928, 0x7ce83030, 0x39000020 },     /* gsys contexts 128 -> 32 (22 KB each) */
 			{ 0x808d393c, 0x7d684830, 0x39000020 },     /* ... 512 KB -> 128 KB: 1.6 MB -> 0.4 MB each */
-			{ 0x808ea3d8, 0x801c02ac, 0x3c000028 },     /* agl work heap: 8 MB -> 2.5 MB (2.25 MB used) */
+			{ 0x808ea3d8, 0x801c02ac, 0x3c000030 },     /* agl work heap: 8 MB -> 3 MB (the icon heap setup needs it) */
 			/* drmapp's 8 MB heap is used by the menu itself for other things: left alone */
 		};
 		unsigned q, n = 0;
