@@ -900,6 +900,9 @@ static void olive_guard(void)
    nw::lyt::TextBox::AllocStringBuffer(len) at 0x807fb404, "or. r31,r4,r4" -> thunk */
 #define LYT_TEXT_MAX 64
 static u32 lyt_thunk[5] __attribute__((aligned(32)));
+#define LYT_COPY_ID 0x7F01
+static u32 lyt_copy_stub[2] __attribute__((aligned(32)));
+static u64 lyt_copy(u32 *a);
 /* Entry pools of the title list scene objects (0x80577a4c(?, ?, count)) are sized for 300 titles;
    the port lists at most TITLE_MAX. */
 static u32 tpool_thunk[5] __attribute__((aligned(32)));
@@ -950,7 +953,33 @@ static void lyt_text_cap(void)
 	*(u32 *)e = 0x48000000 | (((u32)lyt_thunk - e) & 0x03FFFFFC);
 	flush_range((u32)lyt_thunk, 20); icache_range((u32)lyt_thunk, 20);
 	flush_range(e, 4); icache_range(e, 4);
+	/* the copy into the capped buffer (bl memcpy at 0x807fb7f4) can cut a text tag in half; the text
+	   parser then reads the rest of the tag header from whatever follows the buffer */
+	e = 0x807fb7f4;
+	if (*(u32 *)e != (0x48000001 | ((0x80a6b128 - e) & 0x03FFFFFC))) { LOG("!! text copy pattern not found"); return; }
+	lyt_copy_stub[0] = 0x39600000 | LYT_COPY_ID;                              /* li r11, id */
+	lyt_copy_stub[1] = 0x48000000 | ((H->base - (u32)&lyt_copy_stub[1]) & 0x03FFFFFC);
+	flush_range((u32)lyt_copy_stub, 8); icache_range((u32)lyt_copy_stub, 8);
+	*(u32 *)e = 0x48000001 | (((u32)lyt_copy_stub - e) & 0x03FFFFFC);
+	flush_range(e, 4); icache_range(e, 4);
 	LOG("layout text buffers capped");
+}
+
+/* memcpy of a text box string; a tag (0x0e group type size params / 0x0f group type) that no
+   longer fits ends the string where it starts */
+static u64 lyt_copy(u32 *a)
+{
+	u16 *d = (u16 *)a[0];
+	u32 n = a[2] / 2, i = 0, len;
+	mcpy(d, (void *)a[1], a[2]);
+	while (i < n && d[i]) {
+		if (d[i] == 0x0e) len = i + 4 <= n ? 4 + d[i + 3] / 2 : n + 1;
+		else if (d[i] == 0x0f) len = 3;
+		else len = 1;
+		if (i + len > n) { d[i] = 0; break; }
+		i += len;
+	}
+	return R(a[0]);
 }
 
 /* A scene object keeps a pool of 8000 entries of 0x70 bytes (875 KB); 1024 do here. Its class
@@ -1108,6 +1137,7 @@ static u64 group_create(u32 *a, u32 lr)
 u64 hle_dispatch(u32 id, u32 *a, double *f, u32 *stk)
 {
 	if (id == GROUP_STUB_ID) return group_create(a, ((u32 *)stk)[-1]);
+	if (id == LYT_COPY_ID) return lyt_copy(a);
 	hle_fn fn = 0;
 	const char *name;
 	ncalls++;
@@ -1362,6 +1392,7 @@ int rt_main(void)
 			{ 0x8061a830, 0x4e800421, 0x60000000 },     /* frame loop: no calc of the removed account settings scene */
 			{ 0x8056d924, 0x4800dc09, 0x60000000 },     /* frame loop: no Miiverse (Olive) update */
 			{ 0x8056d92c, 0x480089cd, 0x60000000 },     /* frame loop: no SpotPass (BOSS) update */
+			{ 0x80448e08, 0x4bfffc7d, 0x60000000 },     /* TV/DRC enable: no copy of the last app frame (GX2GetLastFrame is always 0) */
 			/* Mii Plaza only: the news panels of the app grid (LoungeNews, CaffeineNews) are not set up */
 			{ 0x80614de0, 0x4bffdd05, 0x60000000 },
 			{ 0x80614e00, 0x4bfea545, 0x60000000 },

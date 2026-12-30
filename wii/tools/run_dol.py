@@ -23,11 +23,18 @@ if os.environ.get("BIGMEM") or os.environ.get("SCENEBIG"):   # measuring runs: e
 uc.mem_map(0xCC000000, 0x00010000)
 uc.mem_map(0xCD000000, 0x00010000)
 uc.mem_map(0xCD800000, 0x00010000)
+if os.environ.get("DIRTYMEM", "1") != "0":   # real hardware: RAM holds leftovers, not zeros
+    _junk = (os.urandom(4096) * 256)
+    for _b, _n in ((0x80004000, 0x017FC000), (0x90000000, 0x04000000)):
+        for _o in range(0, _n, len(_junk)):
+            uc.mem_write(_b + _o, _junk[:min(len(_junk), _n - _o)])
 elf = ELFFile(open(elf_path, "rb"))
 syms = {s.name: s["st_value"] for s in elf.get_section_by_name(".symtab").iter_symbols()}
 for s in elf.iter_sections():
     if s["sh_flags"] & 2 and s["sh_type"] != "SHT_NOBITS" and s["sh_size"]:
         uc.mem_write(s["sh_addr"], s.data())
+    elif s["sh_flags"] & 2 and s["sh_type"] == "SHT_NOBITS" and s["sh_size"]:
+        uc.mem_write(s["sh_addr"], bytes(s["sh_size"]))   # crt0 clears .bss on hardware; the harness starts at rt_main
 uc.mem_write(0x80003F00, struct.pack(">I", 0x53494D55))
 if os.environ.get("BIGMEM"): uc.mem_write(0x80003F04, struct.pack(">I", 0x4249474D))
 if os.environ.get("TRACEFRAME"): uc.mem_write(0x80003F08, struct.pack(">I", int(os.environ["TRACEFRAME"])))
