@@ -196,6 +196,9 @@ if os.environ.get("HEAPSTAT"):
 # sead allocator wrappers), with the group heap the block landed in -> /tmp/alloclog.txt
 allocs = {}
 byfile = {}
+live = {}
+_pendal = []
+_alret = set()
 resnames = set()
 _lo = [0, "(start)"]
 if os.environ.get("ALLOCLOG"):
@@ -214,6 +217,17 @@ if os.environ.get("ALLOCLOG"):
             l = lines[_lo[0]]; _lo[0] += 1
             if "FS: open " in l: _lo[1] = l.split("FS: open ")[1].split()[0].rsplit("/", 1)[-1]
         e = byfile.setdefault((u.reg_read(UC_PPC_REG_3), _lo[1], site), [0, 0]); e[0] += size; e[1] += 1
+        _pendal.append((u.reg_read(UC_PPC_REG_3), site, _lo[1], size))
+    def _alr(u, a, s_, d):
+        if _pendal:
+            info = _pendal.pop(); p = u.reg_read(UC_PPC_REG_3)
+            if p: live[p] = info
+    uc.hook_add(UC_HOOK_CODE, _alr, begin=0x808499b4, end=0x808499b4)
+    def _fr(u, a, s_, d):
+        live.pop(u.reg_read(UC_PPC_REG_4), None)
+    uc.hook_add(UC_HOOK_CODE, _fr, begin=0x80849ae0, end=0x80849ae0)
+    if 0:
+        pass
     uc.hook_add(UC_HOOK_CODE, _al, begin=0x808497a8, end=0x808497a8)
     def _rname(u, a, s_, d):
         reg = UC_PPC_REG_3 if a == 0x8048d6d8 else UC_PPC_REG_4
@@ -241,6 +255,15 @@ def alloc_write():
     for (h, fn, site), (b, n) in byfile.items():
         if site in hc: continue
         k = (region(h), fn, site); t = tf.setdefault(k, [0, 0]); t[0] += b; t[1] += n
+    lv = {}
+    for p_, (h, site, fn, b) in live.items():
+        if site in hc: continue
+        k = (region(h), site); t = lv.setdefault(k, [0, 0, {}]); t[0] += b; t[1] += 1; t[2][fn] = t[2].get(fn, 0) + b
+    with open("/tmp/alloclive.txt", "w") as f:
+        for (g, site), (b, n, fns) in sorted(lv.items(), key=lambda kv: -kv[1][0]):
+            if b < 16384: continue
+            top = sorted(fns.items(), key=lambda x: -x[1])[:3]
+            f.write(f"{b/1048576:8.2f} MB {n:6d}x {g:5s} {site:#x}  " + ", ".join(f"{k} {v/1048576:.2f}" for k, v in top) + "\n")
     with open("/tmp/resnames.txt", "w") as f:
         f.write("\n".join(sorted(resnames)) + "\n")
     with open("/tmp/allocfile.txt", "w") as f:

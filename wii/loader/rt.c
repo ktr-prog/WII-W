@@ -1288,7 +1288,7 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00700000 }, { "GroupGfx", 0x01200000 }, { "GroupRes", 0x00DA0000 },
+			{ "GroupSys", 0x00700000 }, { "GroupGfx", 0x01000000 }, { "GroupRes", 0x00FA0000 },
 			{ "GroupSnd", 0x00420000 }, { "GroupScene", 0x00860000 }, { "GroupMii", 0x00110000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
@@ -1311,7 +1311,7 @@ int rt_main(void)
 		for (ad = H->base; ad < H->base + H->size - 16; ad += 4) {
 			u32 *w = (u32 *)ad;
 			if (!bigmem && w[0] == 0x813c02b0 && w[1] == 0x3d000200 && w[2] == 0x801c02ac && w[3] == 0x3908ff80) {
-				w[0] = 0x3d200020;            /* lis r9, 0x20   -> 2 MB MEM2 (render targets are tokens; 1 MB runs out after the first frames) */
+				w[0] = 0x3d200008;            /* lis r9, 0x8    -> 512 KB MEM2 (all dynamic textures are 2 KB tokens, see dyntex_token) */
 				w[1] = 0x3d000028;            /* lis r8, 0x28   -> 2.5 MB - 0x80 MEM1 (agl needs 2.25 MB there) */
 				n++;
 			}
@@ -1366,7 +1366,7 @@ int rt_main(void)
 			{ 0x808dbd5c, 0x3c600005, 0x3c600002 },     /* gsys work buffers (x4): 320 KB -> 128 KB */
 			{ 0x808d3928, 0x7ce83030, 0x39000020 },     /* gsys contexts 128 -> 32 (22 KB each) */
 			{ 0x808d393c, 0x7d684830, 0x39000020 },     /* ... 512 KB -> 128 KB: 1.6 MB -> 0.4 MB each */
-			{ 0x808ea3d8, 0x801c02ac, 0x3c000030 },     /* agl work heap: 8 MB -> 3 MB (2.5 MB corrupts it at the sensor bar texture) */
+			{ 0x808ea3d8, 0x801c02ac, 0x3c000028 },     /* agl work heap: 8 MB -> 2.5 MB (2.24 MB used; was 3 MB for the sensor bar texture) */
 			{ 0x80a34fdc, 0x3d400080, 0x3d400001 },     /* drmapp: minimum work memory 8 MB -> 64 KB */
 			{ 0x80a35144, 0x3c600080, 0x3c600001 },     /* drmapp: work memory 8 MB -> 64 KB */
 			{ 0x80a350a0, 0x3c800050, 0x38804000 },     /* drmapp: RPL buffer 5 MB -> 16 KB (drmapp is HLE) */
