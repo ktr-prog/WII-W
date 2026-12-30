@@ -1028,14 +1028,14 @@ static const struct { u32 lr, min, div; } heap_fit[] = {
 	{ 0x8061d048, 0x10000, 0 },     /* 3 MB */
 	{ 0x8061d080, 0x10000, 0 },     /* 2 MB */
 	{ 0x80617664, 0x10000, 0 },     /* 1.65 MB */
-	{ 0x80575d90, 0x20000, 0 },     /* 1 MB x5 */
+	{ 0x80575d90, 0x8000, 0 },     /* 1 MB x5 */
 	{ 0x80477644, 0x10000, 0 },     /* MiiWorkHeap 0.42 MB, unused */
 	{ 0x804b4028, 0x20000, 0 },     /* 0.93 MB, 70 KB used */
 	{ 0x80504fdc, 0x10000, 0 },     /* 0.5 MB cURL (no network) */
 	{ 0x805022b4, 0x10000, 0 },     /* 0.25 MB TestConnect (no network) */
 	{ 0x8057b480, 0x10000, 0 },     /* 5 MB Miiverse heap */
 	{ 0x804b3c4c, 0x40000, 0 },     /* 0.78 MB AccountEulaList */
-	{ 0x80576240, 0x40000, 0 },     /* 18 MB BossHeap (SpotPass, no network): holds BossStorage + Clothes heaps */
+	{ 0x80576240, 0x50000, 0 },     /* 18 MB BossHeap (SpotPass, no network): holds BossStorage + Clothes heaps */
 	{ 0x80664e4c, 0x10000, 0 },     /* 10 MB H264Heap2nd (no video) */
 };
 static u64 group_create(u32 *a, u32 lr)
@@ -1212,7 +1212,7 @@ int rt_main(void)
 		u32 ad, n = 0;
 		for (ad = H->base; ad < H->base + H->size - 12; ad += 4) {
 			u32 *w = (u32 *)ad;
-			if (!bigmem && w[0] == 0x9001000c && w[1] == 0x3c6004b0 && w[2] == 0x93810010) { w[1] = 0x3c600018; n++; }
+			if (!bigmem && w[0] == 0x9001000c && w[1] == 0x3c6004b0 && w[2] == 0x93810010) { w[1] = 0x3c600008; n++; }
 		}
 		LOG(n ? "TexHeap resized (75 MB -> 1.5 MB)" : "!! TexHeap pattern not found");
 	}
@@ -1255,11 +1255,37 @@ int rt_main(void)
 			{ 0x808d3928, 0x7ce83030, 0x39000020 },     /* gsys contexts 128 -> 32 (22 KB each) */
 			{ 0x808d393c, 0x7d684830, 0x39000020 },     /* ... 512 KB -> 128 KB: 1.6 MB -> 0.4 MB each */
 			{ 0x808ea3d8, 0x801c02ac, 0x3c000028 },     /* agl work heap: 8 MB -> 2.5 MB (peak use 2.24 MB) */
-			{ 0x80a34fdc, 0x3d400080, 0x3d400004 },     /* drmapp: minimum work memory 8 MB -> 256 KB */
-			{ 0x80a35144, 0x3c600080, 0x3c600004 },     /* drmapp: work memory 8 MB -> 256 KB */
-			{ 0x80a350a0, 0x3c800050, 0x3c800001 },     /* drmapp: RPL buffer 5 MB -> 64 KB (drmapp is HLE) */
-			{ 0x80a35104, 0x3c000050, 0x3c000001 },     /* drmapp: size passed to Initialize */
+			{ 0x80a34fdc, 0x3d400080, 0x3d400001 },     /* drmapp: minimum work memory 8 MB -> 64 KB */
+			{ 0x80a35144, 0x3c600080, 0x3c600001 },     /* drmapp: work memory 8 MB -> 64 KB */
+			{ 0x80a350a0, 0x3c800050, 0x38804000 },     /* drmapp: RPL buffer 5 MB -> 16 KB (drmapp is HLE) */
+			{ 0x80a35104, 0x3c000050, 0x38004000 },     /* drmapp: size passed to Initialize */
 			{ 0x804b3c64, 0x3c80000d, 0x3c800003 },     /* EULA list buffer 800 KB -> 160 KB (offline) */
+			{ 0x80a54b38, 0x3c60000c, 0x38600000 },     /* SpotPass news work size 776 KB -> 9 KB */
+			/* background services the Wii port has no use for: construct the objects, skip their setup */
+			{ 0x8056a5b0, 0x4bf9a9cd, 0x60000000 },     /* cURL heap + init */
+			{ 0x8056a5b4, 0x4bf9ad15, 0x60000000 },     /* network test init */
+			{ 0x8056a604, 0x48010b89, 0x60000000 },     /* Miiverse (Olive) data holders */
+			{ 0x8056a64c, 0x4800bba9, 0x60000000 },     /* SpotPass (BOSS) manager */
+			{ 0x8056a688, 0x4bf71b19, 0x60000000 },     /* SpotPass news */
+			{ 0x804f02f8, 0x811d0014, 0x39000010 },     /* TextureCreator: 372 title icon slots -> 16 */
+			/* PrePdmData (play log, allocated per category): entry pool 0x474a -> 0x200 entries each */
+			{ 0x804e2f94, 0x3ec0000a, 0x3ec00000 },     /* pool size 0x4824 */
+			{ 0x804e2fac, 0x3ad60668, 0x3ad64824 },
+			{ 0x804e2f90, 0x3ea0000a, 0x3ea00000 },     /* last entry offset 0x47dc */
+			{ 0x804e2fb0, 0x3ab50644, 0x3ab547dc },
+			{ 0x804e2f8c, 0x3e800004, 0x3e800000 },     /* index array 0x2000 */
+			{ 0x804e2fb4, 0x3a9474a0, 0x3a942000 },
+			{ 0x804e2fb8, 0x3a60474a, 0x3a600200 },     /* entry count */
+			{ 0x804e300c, 0x38804749, 0x388001ff },     /* free list links */
+			{ 0x804e3174, 0x3c600007, 0x3c600000 },     /* second pool (0x18 per entry): size 0x3018 */
+			{ 0x804e3180, 0x3863aef0, 0x38633018 },
+			{ 0x804e3190, 0x39204749, 0x392001ff },     /* its free list links */
+			{ 0x804e31b4, 0x3ca30007, 0x3ca30000 },     /* its last entry at 0x2fe8 */
+			{ 0x804e31bc, 0x93c5aed8, 0x93c52fe8 },
+			{ 0x804e31b8, 0x3900474a, 0x39000200 },     /* its entry count */
+			{ 0x804e32f0, 0x2c00474a, 0x2c000200 },     /* GetPlayDiaryMaxLength check (HLE returns 0x200) */
+			{ 0x804e4210, 0x38c0474a, 0x38c00200 },     /* GetPlayDiary buffer lengths */
+			{ 0x804e4244, 0x38c0474a, 0x38c00200 },
 		};
 		unsigned q, n = 0;
 		for (q = 0; q < sizeof fix / sizeof fix[0]; q++)

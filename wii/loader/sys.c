@@ -226,7 +226,7 @@ H(spm_GetExtendedStorageIndex) { UNUSED; return R(0xFFFFFFFF); }
 H(ndm_GetDaemonStatus) { UNUSED; if (a[0]) *(u32 *)a[0] = 3; return R(0); }
 
 /* ---- nn::pdm (play diary): sizes the menu checks, no entries ---- */
-H(pdm_DiaryMax) { UNUSED; if (a[0]) *(u32 *)a[0] = 0x474a; return R(0); }
+H(pdm_DiaryMax) { UNUSED; if (a[0]) *(u32 *)a[0] = 0x200; return R(0); }   /* play log pools shrunk to 0x200 entries in rt.c */
 H(pdm_StatsMax) { UNUSED; if (a[0]) *(u32 *)a[0] = 0x100; return R(0); }
 H(pdm_Count0) { UNUSED; if (a[0]) *(u32 *)a[0] = 0; return R(0); }
 
