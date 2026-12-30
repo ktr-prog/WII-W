@@ -93,7 +93,8 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
    files). MEM1 behind the menu image: foreground bucket, runtime data (system font), the menu's
    GroupSys heap (placed here by group_create), the MEM1 frame heap, then the XFB. */
 #define MEM2_START 0x90100000u
-#define MEM2_END 0x93220000u              /* runtime render buffers above, plus 1.1 MB in MEM1 (2.57 MB used) */
+#define MEM2_END 0x932E0000u              /* runtime render buffers above (0.875 MB) plus 1.1 MB in MEM1: frame and depth
+                                             buffer 1.8 MB, the rest is texture cache (the harness's 1.5 MB audio capture is sim-only) */
 #define MEM2_RT_END 0x933C0000u           /* IOS keeps 0x933E0000 and up */
 #define MEM1_BUCKET 0x80C00000u
 #define MEM1_FREE_START 0x80C40000u       /* runtime data in MEM1 */
@@ -111,7 +112,7 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 #define SYS_SIZE   0x006C0000u
 #define SND_SIZE   0x00420000u
 #define MII_SIZE   0x00110000u
-#define SCENE_SIZE 0x01180000u
+#define SCENE_SIZE 0x01250000u
 #define RES_SIZE   0x00E40000u
 #define GFX_SIZE   0x01000000u
 
@@ -1521,9 +1522,9 @@ int rt_main(void)
 		u32 ad, n = 0;
 		for (ad = H->base; ad < H->base + H->size - 12; ad += 4) {
 			u32 *w = (u32 *)ad;
-			if (!bigmem && w[0] == 0x9001000c && w[1] == 0x3c6004b0 && w[2] == 0x93810010) { w[1] = 0x3c600020; n++; }
+			if (!bigmem && w[0] == 0x9001000c && w[1] == 0x3c6004b0 && w[2] == 0x93810010) { w[1] = 0x3c600019; n++; }
 		}
-		LOG(n ? "TexHeap resized (75 MB -> 1.5 MB)" : "!! TexHeap pattern not found");
+		LOG(n ? "TexHeap resized (75 MB -> 1.56 MB: its three 512 KB icon pools)" : "!! TexHeap pattern not found");
 	}
 
 	/* Work memory for system libraries we replace with stubs (error viewer 22 MB, software
