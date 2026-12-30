@@ -1422,6 +1422,11 @@ int rt_main(void)
 	logged = (u8 *)logged_store;
 
 	exc_install();
+	/* Cafe OS starts every thread with GQR2..5 = u8, u16, s8, s16 (load and store); the menu's
+	   psq_l/psq_st rely on them (with the Wii's GQR3 = float a 2-byte aligned psq_l raised an
+	   alignment exception on hardware) */
+	__asm__ volatile("mtspr 914, %0\n\tmtspr 915, %1\n\tmtspr 916, %2\n\tmtspr 917, %3"
+	                 :: "r"(0x00040004), "r"(0x00050005), "r"(0x00060006), "r"(0x00070007));
 	/* heaps */
 	bigmem = sim && *(volatile u32 *)0x80003F04 == 0x4249474D;   /* "BIGM": harness maps 256 MB extra */
 	if (sim && *(volatile u32 *)0x80003F1C == 0x53434E42) {      /* "SCNB": measure GroupScene's need */
