@@ -34,6 +34,9 @@ def stub(data):
             f[1] = stub(d)
         elif d[:8] == b"MsgStdBn":
             f[1] = empty_msbt(d)
+    # empty files need no large alignment: the original's (up to 8 KB per file) made the
+    # stub 585 KB unpacked, loaded once per unused language
+    s.align = {h: min(v, 0x80) for h, v in s.align.items()}
     return s.build()
 
 

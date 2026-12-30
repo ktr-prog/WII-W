@@ -45,7 +45,7 @@ static inline u16 vi_r16(u32 o) { return *(volatile u16 *)(VI_BASE + o); }
 
 #define FB_W 640
 #define FB_MAXH 576
-#define XFB_ADDR 0x81700000u              /* TV picture: top of MEM1, outside every heap */
+#define XFB_ADDR 0x8176A000u              /* TV picture: top of MEM1, outside every heap */
 
 static u32 fb_h = 480;
 static int vi_mode;                       /* 0 = NTSC 480i, 1 = NTSC 480p, 2 = PAL 576i */

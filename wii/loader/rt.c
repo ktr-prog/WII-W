@@ -98,8 +98,8 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 #define MEM1_FREE_END 0x80C80000u        /* (the system font is a Latin subset, 170 KB) */
 #define MEM1_SYSGRP 0x80CC0000u           /* GroupScene (matched by its size) */
 #define MEM1_SYSGRP_SIZE 0x007C0000u
-#define MEM1_FRM_START 0x81480000u        /* MEM1 base heap (frame heap) */
-#define MEM1_FRM_END 0x81700000u
+#define MEM1_FRM_START 0x814E0000u        /* MEM1 base heap (frame heap, agl needs 2.25 MB) */
+#define MEM1_FRM_END 0x8176A000u          /* XFB (640x480 YUY2) from here to the end of MEM1 */
 
 /* expanded heap: first fit, blocks with 16-byte header, kept in a list in address order */
 struct blk { u32 size; u32 used; struct blk *next; u32 pad; };
@@ -898,6 +898,24 @@ static void olive_guard(void)
    nw::lyt::TextBox::AllocStringBuffer(len) at 0x807fb404, "or. r31,r4,r4" -> thunk */
 #define LYT_TEXT_MAX 160
 static u32 lyt_thunk[5] __attribute__((aligned(32)));
+/* Entry pools of the title list scene objects (0x80577a4c(?, ?, count)) are sized for 300 titles;
+   the port lists at most TITLE_MAX. */
+static u32 tpool_thunk[5] __attribute__((aligned(32)));
+static void tpool_cap(void)
+{
+	u32 e = 0x80577a64;
+	if (*(u32 *)e != 0x7cbd2b78) { LOG("!! title pool pattern not found"); return; }
+	tpool_thunk[0] = 0x2b850000 | 64;                            /* cmplwi cr7, r5, 64 (cr0 is live) */
+	tpool_thunk[1] = 0x409d0008;                                 /* ble cr7, +8 */
+	tpool_thunk[2] = 0x38a00000 | 64;                            /* li r5, 64 */
+	tpool_thunk[3] = 0x7cbd2b78;                                 /* mr r29, r5 */
+	tpool_thunk[4] = 0x48000000 | ((e + 4 - (u32)&tpool_thunk[4]) & 0x03FFFFFC);
+	*(u32 *)e = 0x48000000 | (((u32)tpool_thunk - e) & 0x03FFFFFC);
+	flush_range((u32)tpool_thunk, 20); icache_range((u32)tpool_thunk, 20);
+	flush_range(e, 4); icache_range(e, 4);
+	LOG("title entry pools capped");
+}
+
 static void lyt_text_cap(void)
 {
 	u32 e = 0x807fb410;
@@ -1006,8 +1024,7 @@ static void title_shrink(void)
 static u32 group_stub[2] __attribute__((aligned(32)));
 /* group heaps placed in MEM1, matched by their (unique) sizes in the group table */
 static struct { u32 size, addr, done; } mem1_groups[] = {
-	{ 0x006F0000, 0x80C80000, 0 },      /* GroupScene */
-	{ 0x00110000, 0x81370000, 0 },      /* GroupMii (ends at the MEM1 frame heap) */
+	{ 0x00860000, 0x80C80000, 0 },      /* GroupScene (ends at the MEM1 frame heap) */
 };
 /* other sead heaps the menu creates with fixed sizes (return address of the create call -> size
    on real memory); measured in the harness */
@@ -1176,8 +1193,8 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00900000 }, { "GroupGfx", 0x01080000 }, { "GroupRes", 0x00F60000 },
-			{ "GroupSnd", 0x00420000 }, { "GroupScene", 0x006F0000 }, { "GroupMii", 0x00110000 },
+			{ "GroupSys", 0x00900000 }, { "GroupGfx", 0x01100000 }, { "GroupRes", 0x00DA0000 },
+			{ "GroupSnd", 0x00420000 }, { "GroupScene", 0x00860000 }, { "GroupMii", 0x00110000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
@@ -1254,7 +1271,7 @@ int rt_main(void)
 			{ 0x808dbd5c, 0x3c600005, 0x3c600002 },     /* gsys work buffers (x4): 320 KB -> 128 KB */
 			{ 0x808d3928, 0x7ce83030, 0x39000020 },     /* gsys contexts 128 -> 32 (22 KB each) */
 			{ 0x808d393c, 0x7d684830, 0x39000020 },     /* ... 512 KB -> 128 KB: 1.6 MB -> 0.4 MB each */
-			{ 0x808ea3d8, 0x801c02ac, 0x3c000028 },     /* agl work heap: 8 MB -> 2.5 MB (peak use 2.24 MB) */
+			{ 0x808ea3d8, 0x801c02ac, 0x3c000030 },     /* agl work heap: 8 MB -> 3 MB (2.5 MB corrupts it at the sensor bar texture) */
 			{ 0x80a34fdc, 0x3d400080, 0x3d400001 },     /* drmapp: minimum work memory 8 MB -> 64 KB */
 			{ 0x80a35144, 0x3c600080, 0x3c600001 },     /* drmapp: work memory 8 MB -> 64 KB */
 			{ 0x80a350a0, 0x3c800050, 0x38804000 },     /* drmapp: RPL buffer 5 MB -> 16 KB (drmapp is HLE) */
@@ -1316,6 +1333,7 @@ int rt_main(void)
 	nim_shrink();
 	title_shrink();
 	lyt_text_cap();
+	if (!bigmem) tpool_cap();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */
 	if (!bigmem && *(u32 *)0x8044966c == (0x48000001 | ((0x80848850 - 0x8044966c) & 0x03FFFFFC))) {
 		group_stub[0] = 0x39600000 | GROUP_STUB_ID;                                  /* li r11, id */

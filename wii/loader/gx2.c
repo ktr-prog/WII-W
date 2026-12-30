@@ -141,7 +141,9 @@ H(GX2CalcSurfaceSizeAndAlignment)
 	u32 *sf = (u32 *)a[0], lr = stk[-1];
 	UNUSED;
 	surface_calc(sf);
-	if (!bigmem && lr >= AGL_TEXINIT_START && lr < AGL_TEXINIT_END && sf[1] * sf[2] >= 256 * 256) { sf[8] = 0x800; sf[10] = 0; }
+	/* big agl textures are render targets the CPU never fills: no memory for them. Not below
+	   512x512: the sensor bar picture (600x200) is a TGA the CPU decodes into its texture. */
+	if (!bigmem && lr >= AGL_TEXINIT_START && lr < AGL_TEXINIT_END && sf[1] * sf[2] >= 512 * 512) { sf[8] = 0x800; sf[10] = 0; }
 	return 0;
 }
 H(GX2CalcColorBufferAuxInfo) { UNUSED; if (a[1]) *(u32 *)a[1] = 0; if (a[2]) *(u32 *)a[2] = 0x800; return 0; }
