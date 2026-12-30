@@ -894,9 +894,9 @@ static void olive_guard(void)
 }
 
 /* Layout text boxes get string and glyph buffers for their longest possible text (many hundreds of
-   characters each, several MB over all screens); cap the length at 160 characters:
+   characters each, 12 MB over all screens at 160); cap the length at 64 characters:
    nw::lyt::TextBox::AllocStringBuffer(len) at 0x807fb404, "or. r31,r4,r4" -> thunk */
-#define LYT_TEXT_MAX 160
+#define LYT_TEXT_MAX 64
 static u32 lyt_thunk[5] __attribute__((aligned(32)));
 /* Entry pools of the title list scene objects (0x80577a4c(?, ?, count)) are sized for 300 titles;
    the port lists at most TITLE_MAX. */
@@ -1026,6 +1026,7 @@ static u32 group_stub[2] __attribute__((aligned(32)));
 static int scene_big;
 static struct { u32 size, addr, done; } mem1_groups[] = {
 	{ 0x00860000, 0x80C80000, 0 },      /* GroupScene (ends at the MEM1 frame heap) */
+	{ 0, 0, 1 },                        /* measuring runs: GroupRes */
 };
 /* other sead heaps the menu creates with fixed sizes (return address of the create call -> size
    on real memory); measured in the harness */
@@ -1152,6 +1153,7 @@ int rt_main(void)
 	bigmem = sim && *(volatile u32 *)0x80003F04 == 0x4249474D;   /* "BIGM": harness maps 256 MB extra */
 	if (sim && *(volatile u32 *)0x80003F1C == 0x53434E42) {      /* "SCNB": measure GroupScene's need */
 		mem1_groups[0].size = 0x04000000; mem1_groups[0].addr = 0x94000000; scene_big = 1;
+		mem1_groups[1].size = 0x03F00000; mem1_groups[1].addr = 0x98000000; mem1_groups[1].done = 0;
 	}
 	if (bigmem) {
 		heap_mem2 = exph_create(0x94000000, 0x38000000);
@@ -1207,7 +1209,7 @@ int rt_main(void)
 			if (w[1] == 0x3600000 && w[3] == 0x6400000 && w[5] == 0x6000000) tab = w;
 		}
 		if (tab) {
-			for (k = 0; k < 6; k++) if (!scmp((const char *)tab[k * 2], fit[k].name)) tab[k * 2 + 1] = bigmem ? big[k] : (scene_big && k == 4) ? 0x04000000 : fit[k].size;
+			for (k = 0; k < 6; k++) if (!scmp((const char *)tab[k * 2], fit[k].name)) tab[k * 2 + 1] = bigmem ? big[k] : (scene_big && k == 4) ? 0x04000000 : (scene_big && k == 2) ? 0x03F00000 : fit[k].size;
 			LOG("sead heap table resized (883 MB -> 45 MB)");
 		} else LOG("!! sead heap table not found");
 	}

@@ -113,6 +113,9 @@ static void surface_calc(u32 *s)
 	   layer copies the EFB into a texture of its own. Either way the menu's memory for it is
 	   never touched, so it only gets a token allocation. */
 	if ((s[7] & 6) && !bigmem) { s[8] = 0x800; s[10] = 0; }
+	/* Screen-sized textures (1280x720 TV, 854x480 GamePad) are the render layers' targets: the
+	   GPU draws into them and nothing on the CPU fills them, so the same goes for them. */
+	else if (!bigmem && w >= 640 && h >= 360) { s[8] = 0x800; s[10] = 0; }
 }
 
 /* ---- handlers ---- */
