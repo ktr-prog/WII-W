@@ -54,3 +54,10 @@ Largest resource files: agl_technique.sharcfb (7.0 MB), gsys_system.sharcfb (4.2
 Nothing in Scene or Res is transient (current use == peak at first draw). Per part (scene, >= 1 KB
 allocations): app grid + GamePad layers ~10 MB, Mii Plaza + TV layers ~10 MB, shared ~14 MB.
 Skipping the plaza model preload (0x806199e8) saves only 1.8 MB.
+
+### Mii Plaza only test (2026-12-30)
+- App grid scene (0x8061bdbc `bl 0x80433908`) cannot be skipped: the plaza Mii manager 0x805a8c78
+  needs its object (fatal 0x5f). Icons cut to 2 slots per set instead: scene 37.4 -> 33.3 MB.
+- Scene 5/6 (0x8061bf48, account settings, AccountSettingMaskLA): skipping saves ~6 MB but
+  0x8061d124 -> 0x806352ac then fails an operator new (the scene sets the current heap).
+- MiiNamePlate is built 30 times (0x805b7214 loop, via 0x805f9ab8).
