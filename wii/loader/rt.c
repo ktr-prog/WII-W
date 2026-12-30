@@ -1373,6 +1373,9 @@ int rt_main(void)
 			{ 0x808dbd5c, 0x3c600005, 0x3c600002 },     /* gsys work buffers (x4): 320 KB -> 128 KB */
 			{ 0x808d3928, 0x7ce83030, 0x39000020 },     /* gsys contexts 128 -> 32 (22 KB each) */
 			{ 0x808d393c, 0x7d684830, 0x39000020 },     /* ... 512 KB -> 128 KB: 1.6 MB -> 0.4 MB each */
+			/* light map cubes: face size max(entries, 16) instead of max(entries, 64) (CPU-baked) */
+			{ 0x809639f4, 0x281e0040, 0x281e0010 },
+			{ 0x809639fc, 0x3bc00040, 0x3bc00010 },
 			{ 0x8092bd54, 0x4182000c, 0x4800000c },     /* geometry shader ring buffers: token sizes (gx2.c), */
 			{ 0x8092bd6c, 0x41820008, 0x48000008 },     /* not n * 16 KB (agl put 2.25 MB of them in MEM1) */
 			{ 0x808ea3d8, 0x801c02ac, 0x3c000028 },     /* agl work heap: 8 MB -> 2.5 MB (2.24 MB used; was 3 MB for the sensor bar texture) */
