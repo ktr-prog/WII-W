@@ -1383,6 +1383,7 @@ int rt_main(void)
 	/* heaps */
 	bigmem = sim && *(volatile u32 *)0x80003F04 == 0x4249474D;   /* "BIGM": harness maps 256 MB extra */
 	if (sim && *(volatile u32 *)0x80003F1C == 0x53434E42) {      /* "SCNB": measure GroupScene's need */
+		mem1_groups[0].done = mem1_groups[1].done = mem1_groups[2].done = 1;   /* sead's list of independent heaps holds few */
 		mem1_groups[3].size = 0x04000000; mem1_groups[3].addr = 0x94000000; mem1_groups[3].done = 0; scene_big = 1;
 		mem1_groups[4].size = 0x03F00000; mem1_groups[4].addr = 0x98000000; mem1_groups[4].done = 0;
 	}

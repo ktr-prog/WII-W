@@ -197,6 +197,7 @@ if os.environ.get("HEAPSTAT"):
 allocs = {}
 byfile = {}
 live = {}
+_sc = [0, 0, '', 0]   # Scene region: live bytes, peak, phase and site at the peak
 _ph = [None]
 _pendal = []
 _alret = set()
@@ -222,10 +223,15 @@ if os.environ.get("ALLOCLOG"):
     def _alr(u, a, s_, d):
         if _pendal:
             info = _pendal.pop(); p = u.reg_read(UC_PPC_REG_3)
-            if p: live[p] = info
+            if p:
+                live[p] = info
+                if 0x94000000 <= p < 0x98000000:
+                    _sc[0] += info[3]
+                    if _sc[0] > _sc[1]: _sc[1] = _sc[0]; _sc[2] = info[2]; _sc[3] = info[1]
     uc.hook_add(UC_HOOK_CODE, _alr, begin=0x808499b4, end=0x808499b4)
     def _fr(u, a, s_, d):
-        live.pop(u.reg_read(UC_PPC_REG_4), None)
+        e = live.pop(u.reg_read(UC_PPC_REG_4), None)
+        if e and 0x94000000 <= u.reg_read(UC_PPC_REG_4) < 0x98000000: _sc[0] -= e[3]
     uc.hook_add(UC_HOOK_CODE, _fr, begin=0x80849ae0, end=0x80849ae0)
     # PHASES=addr=name,...: from that address on, live allocations are attributed to name
     for _pe in [x for x in os.environ.get("PHASES", "").split(",") if x]:
@@ -271,6 +277,8 @@ def alloc_write():
     with open("/tmp/alloclivefile.txt", "w") as f:
         for (g, fn), b in sorted(lf.items(), key=lambda kv: -kv[1]):
             if b >= 8192: f.write(f"{b/1048576:8.3f} MB {g:5s} {fn}\n")
+    with open("/tmp/scenepeak.txt", "w") as f:
+        f.write(f"scene live {_sc[0]/1048576:.2f} MB peak {_sc[1]/1048576:.2f} MB at {_sc[2]} site {_sc[3]:#x}\n")
     with open("/tmp/alloclive.txt", "w") as f:
         for (g, site), (b, n, fns) in sorted(lv.items(), key=lambda kv: -kv[1][0]):
             if b < 16384: continue
