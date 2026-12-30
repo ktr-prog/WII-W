@@ -1220,7 +1220,7 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00900000 }, { "GroupGfx", 0x01100000 }, { "GroupRes", 0x00DA0000 },
+			{ "GroupSys", 0x00700000 }, { "GroupGfx", 0x01100000 }, { "GroupRes", 0x00DA0000 },
 			{ "GroupSnd", 0x00420000 }, { "GroupScene", 0x00860000 }, { "GroupMii", 0x00110000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
