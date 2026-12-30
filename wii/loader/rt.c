@@ -1023,6 +1023,7 @@ static void title_shrink(void)
 #define GROUP_STUB_ID 0x7F00
 static u32 group_stub[2] __attribute__((aligned(32)));
 /* group heaps placed in MEM1, matched by their (unique) sizes in the group table */
+static int scene_big;
 static struct { u32 size, addr, done; } mem1_groups[] = {
 	{ 0x00860000, 0x80C80000, 0 },      /* GroupScene (ends at the MEM1 frame heap) */
 };
@@ -1149,6 +1150,9 @@ int rt_main(void)
 
 	/* heaps */
 	bigmem = sim && *(volatile u32 *)0x80003F04 == 0x4249474D;   /* "BIGM": harness maps 256 MB extra */
+	if (sim && *(volatile u32 *)0x80003F1C == 0x53434E42) {      /* "SCNB": measure GroupScene's need */
+		mem1_groups[0].size = 0x04000000; mem1_groups[0].addr = 0x94000000; scene_big = 1;
+	}
 	if (bigmem) {
 		heap_mem2 = exph_create(0x94000000, 0x38000000);
 		exph_add_region(heap_mem2, MEM2_START, MEM2_END - MEM2_START);
@@ -1203,7 +1207,7 @@ int rt_main(void)
 			if (w[1] == 0x3600000 && w[3] == 0x6400000 && w[5] == 0x6000000) tab = w;
 		}
 		if (tab) {
-			for (k = 0; k < 6; k++) if (!scmp((const char *)tab[k * 2], fit[k].name)) tab[k * 2 + 1] = bigmem ? big[k] : fit[k].size;
+			for (k = 0; k < 6; k++) if (!scmp((const char *)tab[k * 2], fit[k].name)) tab[k * 2 + 1] = bigmem ? big[k] : (scene_big && k == 4) ? 0x04000000 : fit[k].size;
 			LOG("sead heap table resized (883 MB -> 45 MB)");
 		} else LOG("!! sead heap table not found");
 	}
@@ -1303,6 +1307,7 @@ int rt_main(void)
 			{ 0x804e32f0, 0x2c00474a, 0x2c000200 },     /* GetPlayDiaryMaxLength check (HLE returns 0x200) */
 			{ 0x804e4210, 0x38c0474a, 0x38c00200 },     /* GetPlayDiary buffer lengths */
 			{ 0x804e4244, 0x38c0474a, 0x38c00200 },
+			{ 0x809472cc, 0x831d0000, 0x3b000002 },     /* agl render layers: 10 buffered frames -> 2 (6.8 MB -> 1.4 MB each) */
 			/* a scene pool of 1024 entries (0x1a8 bytes, 435 KB): 256 here, every bound changes */
 			{ 0x8059ecdc, 0x38600400, 0x38600100 },
 			{ 0x8059ed3c, 0x38800400, 0x38800100 },

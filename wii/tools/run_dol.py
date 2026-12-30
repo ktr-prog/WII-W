@@ -18,7 +18,7 @@ budget = int(sys.argv[3]) if len(sys.argv) > 3 else 400_000_000
 uc = Uc(UC_ARCH_PPC, UC_MODE_32 | UC_MODE_BIG_ENDIAN)
 uc.mem_map(0x80000000, 0x01800000)
 uc.mem_map(0x90000000, 0x04000000)
-if os.environ.get("BIGMEM"):                 # measuring run: 256 MB extra, runtime adds it to MEM2
+if os.environ.get("BIGMEM") or os.environ.get("SCENEBIG"):   # measuring runs: extra memory
     uc.mem_map(0x94000000, 0x38000000)
 uc.mem_map(0xCC000000, 0x00010000)
 uc.mem_map(0xCD000000, 0x00010000)
@@ -34,6 +34,7 @@ if os.environ.get("TRACEFRAME"): uc.mem_write(0x80003F08, struct.pack(">I", int(
 if os.environ.get("SURFLOG"): uc.mem_write(0x80003F10, struct.pack(">I", 1))
 if os.environ.get("SHADERLOG"): uc.mem_write(0x80003F18, struct.pack(">I", 1))
 if os.environ.get("NORENDER"): uc.mem_write(0x80003F14, struct.pack(">I", 1))
+if os.environ.get("SCENEBIG"): uc.mem_write(0x80003F1C, struct.pack(">I", 0x53434E42))   # GroupScene: 64 MB at 0x94000000
 uc.reg_write(UC_PPC_REG_1, syms["__stack_top"] - 64)
 uc.reg_write(UC_PPC_REG_MSR, uc.reg_read(UC_PPC_REG_MSR) | 0x2000)
 lines = []
