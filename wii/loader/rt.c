@@ -972,6 +972,132 @@ static void lyt_text_cap(void)
    draws them, the CPU never fills them, and here our GX layer keeps them. A token block each, so
    the 256 KB MEM1 pool does not run out on the 320x180 mip chains of the render passes. */
 static u32 dyntex_thunk[6] __attribute__((aligned(32)));
+/* Plaza only: no GamePad app grid. The plaza Mii manager keeps the app grid's GamePad Mii buttons
+   (appgrid+0x54, built with the DRC layers only) at +0x1c and calls their methods; those methods
+   become "return 0" (index getters "return -1": nothing touched), the manager gets an empty
+   object, and the app grid scene is never built (0x8061bdbc) nor updated. */
+static const struct { u32 a, w0, w1, neg; } miibtn_stub[] = {
+		{ 0x805b72cc, 0x7c0802a6, 0x9421fff0, 0 },
+		{ 0x805b7354, 0x7c0802a6, 0x9421fff0, 0 },
+		{ 0x805b73f4, 0x7c0802a6, 0x9421fff0, 0 },
+		{ 0x805b7d8c, 0x7c0802a6, 0x9421fff0, 1 },
+		{ 0x805b84e0, 0x7c0802a6, 0x9421fff0, 0 },
+		{ 0x805b85d8, 0x7c0802a6, 0x9421fff0, 0 },
+		{ 0x805b8638, 0x7c0802a6, 0x9421fff0, 0 },
+		{ 0x805b8818, 0x7c0802a6, 0x9421ffe0, 0 },
+		{ 0x805b8890, 0x80630008, 0x4bfff20c, 0 },
+		{ 0x805b8898, 0x80630004, 0x48023058, 0 },
+		{ 0x805b88a0, 0x81830004, 0x818c0050, 0 },
+		{ 0x805b94f8, 0x9421ff40, 0xbf6100ac, 0 },
+		{ 0x805b9614, 0x9421ff40, 0xbf6100ac, 0 },
+		{ 0x805b9800, 0x7c0802a6, 0x9421fff0, 0 },
+		{ 0x805b985c, 0x7c0802a6, 0x9421fff0, 0 },
+		{ 0x805b98b8, 0x80630038, 0x81830000, 0 },
+		{ 0x805b98cc, 0x8063003c, 0x81830000, 0 },
+		{ 0x805b98e0, 0x80630040, 0x81830000, 0 },
+		{ 0x805b98f4, 0x80630044, 0x81830000, 0 },
+		{ 0x805b9908, 0x7c0802a6, 0x90010004, 0 },
+		{ 0x805b9978, 0x7c0802a6, 0x90010004, 0 },
+		{ 0x805b99e4, 0x7c0802a6, 0x90010004, 0 },
+		{ 0x805b9a50, 0x7c0802a6, 0x90010004, 0 },
+		{ 0x805b9abc, 0x80630050, 0x480210fc, 0 },
+		{ 0x805b9ac4, 0x80630050, 0x48021100, 0 },
+		{ 0x805b9acc, 0x7c0802a6, 0x9421fff0, 0 },
+		{ 0x805b9b70, 0x7c0802a6, 0x9421fff0, 1 },
+		{ 0x805b9bf8, 0x7c0802a6, 0x9421fff0, 1 },
+		{ 0x805b9c80, 0x3d8080aa, 0x3800ffff, 0 },
+		{ 0x805b9ccc, 0x3d8080b6, 0x818c5a20, 0 },
+		{ 0x805b9d04, 0x3d8080b6, 0x818c5a20, 0 },
+};
+/* app grid accessors that forward to its launcher/accounts/Mii buttons (lwz r3,off(r3); b method):
+   the app grid has none of them now, so they answer 0 */
+static const u32 appgrid_fwd[] = {
+	0x805f9ea0, 0x8063004c,
+	0x805fa350, 0x8063004c,
+	0x805fa358, 0x8063004c,
+	0x805fa360, 0x80630050,
+	0x805fa368, 0x80630050,
+	0x805fa370, 0x80630050,
+	0x805fa378, 0x80630050,
+	0x805fa400, 0x80630050,
+	0x805fa408, 0x80630050,
+	0x805fa410, 0x80630050,
+	0x805fa4e4, 0x80630050,
+	0x805fa610, 0x80630050,
+	0x805fa618, 0x80630050,
+	0x805fa620, 0x80630050,
+	0x805fa628, 0x80630050,
+	0x805fa65c, 0x80630050,
+	0x805fa664, 0x80630050,
+	0x805fa66c, 0x80630050,
+	0x805fa6ec, 0x80630050,
+	0x805fa6f4, 0x80630050,
+	0x805fa6fc, 0x80630050,
+	0x805fa704, 0x80630050,
+	0x805fa70c, 0x80630054,
+	0x805fa714, 0x80630050,
+	0x805fa71c, 0x80630050,
+	0x805fa724, 0x80630050,
+	0x805fa72c, 0x80630050,
+	0x805fa734, 0x80630050,
+	0x805fa800, 0x80630050,
+	0x805fa808, 0x80630050,
+	0x805fb0c0, 0x80630050,
+};
+static u32 miibtn_dummy[16] __attribute__((aligned(32)));
+static u32 miibtn_thunk[4] __attribute__((aligned(32)));
+/* instead of building the app grid scene (0x8061bdbc bl 0x80433908): only the part other menu
+   objects ask for, appgrid+0x5c (0x8061da84, set up as at 0x805f9d5c) */
+static u32 appgrid_thunk[23] __attribute__((aligned(32)));
+#define BL(from, to) (0x48000001 | (((to) - (from)) & 0x03FFFFFC))
+static void appgrid_minimal(void)
+{
+	u32 *t = appgrid_thunk, e = 0x8061bdbc;
+	if (*(u32 *)e != BL(e, 0x80433908)) { LOG("!! app grid build pattern not found"); return; }
+	t[0] = 0x7c0802a6;  t[1] = 0x9421fff0;  t[2] = 0x90010014;  t[3] = 0x93e1000c;   /* mflr r0; stwu r1,-16(r1); stw r0,20(r1); stw r31,12(r1) */
+	t[4] = 0x7c7f1b78;                                                            /* mr r31, r3 */
+	t[5] = BL((u32)&t[5], 0x8061da84);                                            /* bl create */
+	t[6] = 0x7fe4fb78;  t[7] = 0x907f005c;                                        /* mr r4, r31; stw r3, 0x5c(r31) */
+	t[8] = BL((u32)&t[8], 0x804e5018);                                            /* bl register */
+	t[9] = 0x807f005c;                                                            /* lwz r3, 0x5c(r31) */
+	t[10] = 0x81830000; t[11] = 0x816c000c; t[12] = 0x7d6903a6; t[13] = 0x4e800421; /* lwz r12,0(r3); lwz r11,0xc(r12); mtctr r11; bctrl */
+	t[14] = 0x81830004; t[15] = 0x800c0014; t[16] = 0x7c0903a6; t[17] = 0x4e800421; /* lwz r12,4(r3); lwz r0,0x14(r12); mtctr r0; bctrl */
+	t[18] = 0x83e1000c; t[19] = 0x80010014; t[20] = 0x7c0803a6; t[21] = 0x38210010; /* lwz r31,12(r1); lwz r0,20(r1); mtlr r0; addi r1,r1,16 */
+	t[22] = 0x4e800020;                                                           /* blr */
+	flush_range((u32)t, sizeof appgrid_thunk); icache_range((u32)t, sizeof appgrid_thunk);
+	*(u32 *)e = BL(e, (u32)t);
+	flush_range(e, 4); icache_range(e, 4);
+}
+static void plaza_only(void)
+{
+	u32 i, e = 0x805fa344, p = (u32)miibtn_dummy;
+	for (i = 0; i < sizeof miibtn_stub / sizeof miibtn_stub[0]; i++) {
+		u32 *f = (u32 *)miibtn_stub[i].a;
+		if (f[0] != miibtn_stub[i].w0 || f[1] != miibtn_stub[i].w1) { logf_("!! Mii button method changed", 0, 0, miibtn_stub[i].a, 1); return; }
+	}
+	if (*(u32 *)e != 0x80030054) { LOG("!! app grid getter pattern not found"); return; }
+	for (i = 0; i < sizeof miibtn_stub / sizeof miibtn_stub[0]; i++) {
+		u32 *f = (u32 *)miibtn_stub[i].a;
+		f[0] = miibtn_stub[i].neg ? 0x3860ffff : 0x38600000;      /* li r3, -1 / 0 */
+		f[1] = 0x4e800020;                                         /* blr */
+		flush_range((u32)f, 8); icache_range((u32)f, 8);
+	}
+	miibtn_thunk[0] = 0x3c000000 | (p >> 16);                      /* lis r0, dummy@h */
+	miibtn_thunk[1] = 0x60000000 | (p & 0xFFFF);                   /* ori r0, r0, dummy@l */
+	miibtn_thunk[2] = 0x9004001c;                                  /* stw r0, 0x1c(r4) */
+	miibtn_thunk[3] = 0x4e800020;                                  /* blr */
+	flush_range((u32)miibtn_thunk, 16); icache_range((u32)miibtn_thunk, 16);
+	*(u32 *)e = 0x48000000 | (((u32)miibtn_thunk - e) & 0x03FFFFFC);
+	flush_range(e, 4); icache_range(e, 4);
+	for (i = 0; i < sizeof appgrid_fwd / sizeof appgrid_fwd[0]; i += 2) {
+		u32 *f = (u32 *)appgrid_fwd[i];
+		if (f[0] != appgrid_fwd[i + 1]) { logf_("!! app grid accessor changed", 0, 0, appgrid_fwd[i], 1); continue; }
+		f[0] = 0x38600000; f[1] = 0x4e800020;                      /* li r3, 0; blr */
+		flush_range((u32)f, 8); icache_range((u32)f, 8);
+	}
+	LOG("plaza only: GamePad Mii buttons gone");
+}
+
 static u32 scene3d_thunk[3] __attribute__((aligned(32)));
 static void scene3d_one(void)
 {
@@ -1436,6 +1562,10 @@ int rt_main(void)
 			{ 0x80433afc, 0x881c0024, 0x801c0030 },     /* scene draw: a scene that is not built (no layout set at +0x30) */
 			{ 0x80433b0c, 0x4082000c, 0x41820024 },     /* is not drawn (was fatal 0xc4 for "not initialized") */
 			{ 0x80433b10, 0x386000c4, 0x48000008 },
+			{ 0x805f99ec, 0x38a00001, 0x48000370 },     /* app grid init: only appgrid+0x5c, no launcher, Mii buttons, ... */
+			{ 0x805fa2c0, 0x9421ffe0, 0x4e800020 },     /* app grid draw (Mii buttons, launcher): nothing to draw */
+			{ 0x80619e54, 0x4be19b99, 0x60000000 },     /* frame loop: no update of the GamePad app grid scene */
+			{ 0x8061a81c, 0x4e800421, 0x60000000 },     /* frame loop: no calc of the GamePad app grid scene */
 			{ 0x80619e5c, 0x4be19b91, 0x60000000 },     /* frame loop: no update of the removed account settings scene */
 			{ 0x8061a830, 0x4e800421, 0x60000000 },     /* frame loop: no calc of the removed account settings scene */
 			{ 0x8056d924, 0x4800dc09, 0x60000000 },     /* frame loop: no Miiverse (Olive) update */
@@ -1500,6 +1630,7 @@ int rt_main(void)
 	lyt_text_cap();
 	if (!bigmem) dyntex_token();
 	scene3d_one();
+	plaza_only();
 	if (!bigmem) tpool_cap();
 	if (!bigmem) msg_lang_only();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */
