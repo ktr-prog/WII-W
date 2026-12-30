@@ -33,6 +33,7 @@ extern void thread_trampoline(void);
 /* simulation flag: the PC-side tracer sets this word before starting (no real hardware) */
 #define SIM_MAGIC (*(volatile u32 *)0x80003F00)
 int sim; static int bigmem;      /* bigmem: measuring run in the harness with lots of extra memory */
+static int scene_big;            /* measuring run: GroupScene and GroupRes in the harness's extra memory */
 static void backtrace(u32 *fp);
 static void idle_poll(void);
 

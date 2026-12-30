@@ -15,6 +15,10 @@
 #define FBH 480
 static u32 *rfb;                  /* RGBA8888 */
 static u16 *rzb;                  /* depth 0..65535 */
+/* current draw target: the TV picture (rfb/rzb, FBW x FBH) or an offscreen render target */
+static u32 *cfb; static u16 *czb; static s32 cw = FBW, ch = FBH;
+struct rtbuf { u32 img, w, h; u32 *px; u16 *z; };
+static struct rtbuf *rt_find(u32 img);
 
 /* ---------------------------------------------------------------- small float math */
 static float fabsf_(float x) { return x < 0 ? -x : x; }
@@ -603,6 +607,15 @@ static struct tex *tex_get(u32 t)
 	if (!t) return 0;
 	w = s[1]; h = s[2]; fmt = s[5]; img = s[9];
 	if (!img || !w || !h || w > 4096 || h > 4096) return 0;
+	{
+		struct rtbuf *r = rt_find(img);
+		if (r) {                                       /* a render target: its live picture */
+			static struct tex rtt[8]; static int nx;
+			struct tex *x = &rtt[nx++ & 7];
+			x->key = img; x->w = r->w; x->h = r->h; x->fmt = fmt; x->px = r->px; x->bytes = 0;
+			return x;
+		}
+	}
 	for (k = 0; k < (u32)ntex; k++) if (texc[k].key == img && texc[k].fmt == fmt) return &texc[k];
 	if (ntex >= MAXTEX) tex_flush_all();
 	if (*(u32 *)img == 0x57494954) { w = *(u16 *)(img + 4); h = *(u16 *)(img + 6); }       /* "WIIT": our converted data */
@@ -681,6 +694,50 @@ static void rt_note(u32 cb)
 }
 static int is_rt(u32 img) { int k; for (k = 0; k < nrt; k++) if (rt_img[k] == img) return 1; return 0; }
 
+/* Offscreen render targets (the 3D plaza draws its layers into them and composites them).
+   Each gets a picture of its own at most FBW wide; in the harness they live in its extra memory,
+   on hardware the GX layer will keep them in the EFB/texture copies. */
+static struct rtbuf rtbs[64];
+static int nrtb;
+static u32 rt_bump = 0xB0000000u;
+static struct rtbuf *rt_find(u32 img)
+{
+	int k;
+	for (k = 0; k < nrtb; k++) if (rtbs[k].img == img) return &rtbs[k];
+	return 0;
+}
+static struct rtbuf *rt_buf(u32 cb)
+{
+	u32 img, w, h;
+	struct rtbuf *r;
+	if (!cb) return 0;
+	img = *(u32 *)(cb + 0x24);
+	if ((r = rt_find(img))) return r;
+	if (!(sim && (scene_big || bigmem)) || nrtb >= 64) return 0;          /* hardware: GX layer (to do) */
+	w = *(u32 *)(cb + 4); h = *(u32 *)(cb + 8);
+	if (!w || !h || w > 4096 || h > 4096) return 0;
+	while (w > 160) { w = (w + 1) / 2; h = (h + 1) / 2; }      /* harness: small, the CPU rasterizer is slow */
+	r = &rtbs[nrtb++];
+	r->img = img; r->w = w; r->h = h;
+	r->px = (u32 *)rt_bump; rt_bump += (w * h * 4 + 31) & ~31u;
+	r->z = (u16 *)rt_bump; rt_bump += (w * h * 2 + 31) & ~31u;
+	mset(r->px, 0, w * h * 4); mset(r->z, 0xFF, w * h * 2);
+	return r;
+}
+/* select the draw target of a colour buffer; 0: not drawn */
+static int target_select(u32 cb)
+{
+	u32 w, h, img;
+	struct rtbuf *r;
+	if (!cb || !rfb) return 0;
+	w = *(u32 *)(cb + 4); h = *(u32 *)(cb + 8); img = *(u32 *)(cb + 0x24);
+	if (img == drc_img) return 0;
+	if (w >= 1280 && h >= 720 && w <= 1920 && h <= 1080) { cfb = rfb; czb = rzb; cw = FBW; ch = FBH; return 1; }
+	if (!(r = rt_buf(cb))) return 0;
+	cfb = r->px; czb = r->z; cw = (s32)r->w; ch = (s32)r->h;
+	return 1;
+}
+
 /* draws that go to the picture: full-size colour targets, not the GamePad's */
 static int target_drawn(u32 cb)
 {
@@ -702,14 +759,14 @@ static void render_init(void)
 static void render_clear(u32 cb, double *f, int color, int depth, float z)
 {
 	u32 k, c;
-	if (!target_drawn(cb)) return;
+	if (!target_select(cb)) return;
 	if (color) {
 		float v[4];
 		for (k = 0; k < 4; k++) { v[k] = (float)f[k]; if (v[k] < 0) v[k] = 0; if (v[k] > 1) v[k] = 1; }
 		c = rgba((u32)(v[0] * 255), (u32)(v[1] * 255), (u32)(v[2] * 255), (u32)(v[3] * 255));
-		for (k = 0; k < FBW * FBH; k++) rfb[k] = c;
+		for (k = 0; k < (u32)(cw * ch); k++) cfb[k] = c;
 	}
-	if (depth && rzb) { u16 zz = (u16)(z <= 0 ? 0 : (z >= 1 ? 65535 : z * 65535)); for (k = 0; k < FBW * FBH; k++) rzb[k] = zz; }
+	if (depth && czb) { u16 zz = (u16)(z <= 0 ? 0 : (z >= 1 ? 65535 : z * 65535)); for (k = 0; k < (u32)(cw * ch); k++) czb[k] = zz; }
 }
 
 /* ---------------------------------------------------------------- vertex fetch */
@@ -933,7 +990,7 @@ static void tri(struct drawctx *d, const struct vout *a, const struct vout *b, c
 	miny = a->y < b->y ? a->y : b->y; if (c->y < miny) miny = c->y;
 	maxy = a->y > b->y ? a->y : b->y; if (c->y > maxy) maxy = c->y;
 	x0 = (s32)floorf_(minx); x1 = (s32)floorf_(maxx) + 1; y0 = (s32)floorf_(miny); y1 = (s32)floorf_(maxy) + 1;
-	if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > FBW) x1 = FBW; if (y1 > FBH) y1 = FBH;
+	if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > cw) x1 = cw; if (y1 > ch) y1 = ch;
 	if (x0 >= x1 || y0 >= y1) return;
 	for (y = y0; y < y1; y++) {
 		float py = (float)y + 0.5f;
@@ -945,13 +1002,13 @@ static void tri(struct drawctx *d, const struct vout *a, const struct vout *b, c
 			w2 = 1 - w0 - w1;
 			if (w0 < 0 || w1 < 0 || w2 < 0) continue;
 			z = w0 * a->z + w1 * b->z + w2 * c->z;
-			if (d->ztest && rzb) {
-				u16 zz = (u16)(z <= 0 ? 0 : (z >= 1 ? 65535 : z * 65535)), cur = rzb[y * FBW + x];
+			if (d->ztest && czb) {
+				u16 zz = (u16)(z <= 0 ? 0 : (z >= 1 ? 65535 : z * 65535)), cur = czb[y * cw + x];
 				int pass;
 				switch (d->zfunc) { case 0: pass = 0; break; case 1: pass = zz < cur; break; case 2: pass = zz == cur; break; case 3: pass = zz <= cur; break;
 				case 4: pass = zz > cur; break; case 5: pass = zz != cur; break; case 6: pass = zz >= cur; break; default: pass = 1; }
 				if (!pass) continue;
-				if (d->zwrite) rzb[y * FBW + x] = zz;
+				if (d->zwrite) czb[y * cw + x] = zz;
 			}
 			iw = w0 * a->iw + w1 * b->iw + w2 * c->iw;
 			iw = iw != 0 ? 1.0f / iw : 0;
@@ -966,7 +1023,7 @@ static void tri(struct drawctx *d, const struct vout *a, const struct vout *b, c
 			}
 			if (d->blend) {
 				float s[4], dd[4], r[4], sa, da;
-				dst = rfb[y * FBW + x];
+				dst = cfb[y * cw + x];
 				for (k = 0; k < 4; k++) { s[k] = ((o >> (24 - 8 * k)) & 255) / 255.0f; dd[k] = ((dst >> (24 - 8 * k)) & 255) / 255.0f; }
 				sa = s[3]; da = dd[3];
 				for (k = 0; k < 3; k++) r[k] = s[k] * bf(d->bsrc, s[k], sa, dd[k], da) + dd[k] * bf(d->bdst, s[k], sa, dd[k], da);
@@ -974,7 +1031,7 @@ static void tri(struct drawctx *d, const struct vout *a, const struct vout *b, c
 				for (k = 0; k < 4; k++) { if (r[k] > 1) r[k] = 1; if (!(r[k] > 0)) r[k] = 0; }
 				o = rgba((u32)(r[0] * 255 + 0.5f), (u32)(r[1] * 255 + 0.5f), (u32)(r[2] * 255 + 0.5f), (u32)(r[3] * 255 + 0.5f));
 			}
-			rfb[y * FBW + x] = o;
+			cfb[y * cw + x] = o;
 		}
 	}
 }
@@ -1007,7 +1064,7 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 		}
 	}
 	if (sim && *(volatile u32 *)0x80003F14) return;                      /* harness: rendering off */
-	if (!target_drawn(st.cb) || !st.vs || !st.ps) { rskipped++; return; }
+	if (!st.vs || !st.ps || !target_select(st.cb)) { rskipped++; return; }
 	mset(&d, 0, sizeof d);
 	vsr = (u32 *)st.vs; psr = (u32 *)st.ps;
 	d.vs = shader_get(vsr[53], vsr[52]);
@@ -1016,7 +1073,7 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 	if (!d.ps->recipe) ps_classify(d.ps);
 	if (d.ps->recipe >= RC_TEX && d.ps->recipe <= RC_TEXCOLOR) {             /* post-processing pass: reads a render target */
 		u32 t = st.tex[d.ps->tex_res & 15];
-		if (t && is_rt(*(u32 *)(t + 0x24))) { rskipped++; if (gx2_trace) LOG("  -> skipped: samples a render target"); return; }
+		if (t && is_rt(*(u32 *)(t + 0x24)) && !rt_find(*(u32 *)(t + 0x24))) { rskipped++; if (gx2_trace) LOG("  -> skipped: samples a render target not drawn"); return; }
 	}
 	if (!d.ps->recipe) ps_classify(d.ps);
 	d.vsr = vsr; d.psr = psr;
@@ -1032,8 +1089,8 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 	cbw = *(u32 *)(st.cb + 4); cbh = *(u32 *)(st.cb + 8);
 	vp = (float *)st.viewport;
 	if (vp[2] > 0 && vp[3] > 0) {
-		d.sx = vp[2] * FBW / cbw; d.sy = vp[3] * FBH / cbh; d.ox = vp[0] * FBW / cbw; d.oy = vp[1] * FBH / cbh;
-	} else { d.sx = FBW; d.sy = FBH; }
+		d.sx = vp[2] * cw / cbw; d.sy = vp[3] * ch / cbh; d.ox = vp[0] * cw / cbw; d.oy = vp[1] * ch / cbh;
+	} else { d.sx = (float)cw; d.sy = (float)ch; }
 	/* pixel side */
 	if (d.ps->recipe >= RC_TEX && d.ps->recipe <= RC_TEXCOLOR && d.ps->recipe != RC_COLOR) {
 		u32 t = st.tex[d.ps->tex_res & 15];
@@ -1108,7 +1165,7 @@ static void render_present(void)
 			logf_("render: drawn", 0, 0, rdraws, 2); logf_("render: skipped", 0, 0, rskipped, 2);
 			logf_("render: targets", 0, 0, (u32)nrt, 2); logf_("render: drc", 0, 0, drc_img, 1);
 		}
-		if ((++n % 60) == 0 || n == 5) {
+		if ((++n % 60) == 0 || n <= 8) {
 			char nm[32], *p = fmt_str(nm, "frame");
 			p = fmt_dec(p, (s32)n); fmt_str(p, ".rgba");
 			sim_dump(nm, (u32)rfb, FBW * FBH * 4);
