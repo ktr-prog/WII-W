@@ -197,6 +197,7 @@ if os.environ.get("HEAPSTAT"):
 allocs = {}
 byfile = {}
 live = {}
+_ph = [None]
 _pendal = []
 _alret = set()
 resnames = set()
@@ -217,7 +218,7 @@ if os.environ.get("ALLOCLOG"):
             l = lines[_lo[0]]; _lo[0] += 1
             if "FS: open " in l: _lo[1] = l.split("FS: open ")[1].split()[0].rsplit("/", 1)[-1]
         e = byfile.setdefault((u.reg_read(UC_PPC_REG_3), _lo[1], site), [0, 0]); e[0] += size; e[1] += 1
-        _pendal.append((u.reg_read(UC_PPC_REG_3), site, _lo[1], size))
+        _pendal.append((u.reg_read(UC_PPC_REG_3), site, _ph[0] or _lo[1], size))
     def _alr(u, a, s_, d):
         if _pendal:
             info = _pendal.pop(); p = u.reg_read(UC_PPC_REG_3)
@@ -226,6 +227,10 @@ if os.environ.get("ALLOCLOG"):
     def _fr(u, a, s_, d):
         live.pop(u.reg_read(UC_PPC_REG_4), None)
     uc.hook_add(UC_HOOK_CODE, _fr, begin=0x80849ae0, end=0x80849ae0)
+    # PHASES=addr=name,...: from that address on, live allocations are attributed to name
+    for _pe in [x for x in os.environ.get("PHASES", "").split(",") if x]:
+        _pa, _pn = _pe.split("=")
+        uc.hook_add(UC_HOOK_CODE, (lambda n: lambda u, a, s_, d: _ph.__setitem__(0, n))(_pn), begin=int(_pa, 16), end=int(_pa, 16))
     if 0:
         pass
     uc.hook_add(UC_HOOK_CODE, _al, begin=0x808497a8, end=0x808497a8)
