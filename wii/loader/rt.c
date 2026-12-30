@@ -1634,6 +1634,18 @@ int rt_main(void)
 			{ 0x8063daf0, 0x38636000, 0x38630000 },
 			{ 0x8063eb3c, 0x3ca00009, 0x3ca00002 },
 			{ 0x8063eb48, 0x38a56000, 0x38a50000 },
+			/* LaunchDirector (app launch, 0x80664d40): its two lookup tables of 8000 x 0x70 bytes
+			   (1.75 MB, searched in full at 0x80666714/0x806667c4) hold 256 entries */
+			{ 0x80664ee4, 0x3c60000e, 0x38607000 },
+			{ 0x80664f10, 0x3c60000e, 0x38607000 },
+			{ 0x80664f2c, 0x3c60000e, 0x38607000 },
+			{ 0x80664ee8, 0x3863ac00, 0x60000000 },
+			{ 0x80664f14, 0x3863ac00, 0x60000000 },
+			{ 0x80664f34, 0x3863ac00, 0x60000000 },
+			{ 0x80664f00, 0x38801f40, 0x38800100 },
+			{ 0x80664f50, 0x38801f40, 0x38800100 },
+			{ 0x80666714, 0x281f1f40, 0x281f0100 },
+			{ 0x806667c4, 0x281f1f40, 0x281f0100 },
 			{ 0x80619e54, 0x4be19b99, 0x60000000 },     /* frame loop: no update of the GamePad app grid scene */
 			{ 0x8061a81c, 0x4e800421, 0x60000000 },     /* frame loop: no calc of the GamePad app grid scene */
 			{ 0x80619e5c, 0x4be19b91, 0x60000000 },     /* frame loop: no update of the removed account settings scene */
