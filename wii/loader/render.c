@@ -16,6 +16,7 @@
 static u32 *rfb;                  /* RGBA8888 */
 static u16 *rzb;                  /* depth 0..65535 */
 /* current draw target: the TV picture (rfb/rzb, FBW x FBH) or an offscreen render target */
+static u32 st_tri, st_w, st_area, st_cull, st_box, st_cov, st_z, st_px;     /* harness statistics */
 static u32 *cfb; static u16 *czb; static s32 cw = FBW, ch = FBH;
 struct rtbuf { u32 img, ow, oh, w, h, seq; u32 *px; u16 *z; };
 static struct rtbuf *rt_latest(u32 img);
@@ -1009,17 +1010,18 @@ static void tri(struct drawctx *d, const struct vout *a, const struct vout *b, c
 	float area, minx, maxx, miny, maxy;
 	s32 x0, x1, y0, y1, x, y;
 	int k, j;
-	if (!a->ok || !b->ok || !c->ok) return;
+	st_tri++;
+	if (!a->ok || !b->ok || !c->ok) { st_w++; return; }
 	area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
-	if (area == 0 || area != area) return;
-	if (area > 0 ? d->cull_back : d->cull_front) return;                    /* screen y down: area>0 = clockwise = back for CCW front */
+	if (area == 0 || area != area) { st_area++; return; }
+	if (area > 0 ? d->cull_back : d->cull_front) { st_cull++; return; }                    /* screen y down: area>0 = clockwise = back for CCW front */
 	minx = a->x < b->x ? a->x : b->x; if (c->x < minx) minx = c->x;
 	maxx = a->x > b->x ? a->x : b->x; if (c->x > maxx) maxx = c->x;
 	miny = a->y < b->y ? a->y : b->y; if (c->y < miny) miny = c->y;
 	maxy = a->y > b->y ? a->y : b->y; if (c->y > maxy) maxy = c->y;
 	x0 = (s32)floorf_(minx); x1 = (s32)floorf_(maxx) + 1; y0 = (s32)floorf_(miny); y1 = (s32)floorf_(maxy) + 1;
 	if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > cw) x1 = cw; if (y1 > ch) y1 = ch;
-	if (x0 >= x1 || y0 >= y1) return;
+	if (x0 >= x1 || y0 >= y1) { st_box++; return; }
 	for (y = y0; y < y1; y++) {
 		float py = (float)y + 0.5f;
 		for (x = x0; x < x1; x++) {
@@ -1029,13 +1031,14 @@ static void tri(struct drawctx *d, const struct vout *a, const struct vout *b, c
 			w1 = ((c->x - px) * (a->y - py) - (a->x - px) * (c->y - py)) / area;
 			w2 = 1 - w0 - w1;
 			if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+			st_cov++;
 			z = w0 * a->z + w1 * b->z + w2 * c->z;
 			if (d->ztest && czb) {
 				u16 zz = (u16)(z <= 0 ? 0 : (z >= 1 ? 65535 : z * 65535)), cur = czb[y * cw + x];
 				int pass;
 				switch (d->zfunc) { case 0: pass = 0; break; case 1: pass = zz < cur; break; case 2: pass = zz == cur; break; case 3: pass = zz <= cur; break;
 				case 4: pass = zz > cur; break; case 5: pass = zz != cur; break; case 6: pass = zz >= cur; break; default: pass = 1; }
-				if (!pass) continue;
+				if (!pass) { st_z++; continue; }
 				if (d->zwrite) czb[y * cw + x] = zz;
 			}
 			iw = w0 * a->iw + w1 * b->iw + w2 * c->iw;
@@ -1059,7 +1062,7 @@ static void tri(struct drawctx *d, const struct vout *a, const struct vout *b, c
 				for (k = 0; k < 4; k++) { if (r[k] > 1) r[k] = 1; if (!(r[k] > 0)) r[k] = 0; }
 				o = rgba((u32)(r[0] * 255 + 0.5f), (u32)(r[1] * 255 + 0.5f), (u32)(r[2] * 255 + 0.5f), (u32)(r[3] * 255 + 0.5f));
 			}
-			cfb[y * cw + x] = o;
+			cfb[y * cw + x] = o; st_px++;
 		}
 	}
 }
@@ -1089,6 +1092,25 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 			seen[nseen++] = pr[k];
 			for (h = 0x811c9dc5, j = 0; j + 4 <= sz[k] && j < 0x10000; j += 4) { w = *(u32 *)(pr[k] + j); h = (h ^ w) * 0x01000193; }
 			{ char b[96], *q = fmt_str(b, k ? "SHADER ps " : "SHADER vs "); q = fmt_hex(q, sz[k], 8); q = fmt_str(q, " "); q = fmt_hex(q, h, 8); LOG(b); }
+			{                                       /* harness: shader struct + program for tools/shaderdump */
+				char nm[48], *q = fmt_str(nm, k ? "shaders/ps_" : "shaders/vs_");
+				q = fmt_hex(q, h, 8); fmt_str(q, ".struct");
+				sim_dump(nm, k ? st.ps : st.vs, k ? 0xE8 : 0x134);
+				q = fmt_str(nm, k ? "shaders/ps_" : "shaders/vs_"); q = fmt_hex(q, h, 8); fmt_str(q, ".code");
+				sim_dump(nm, pr[k], sz[k]);
+			}
+		}
+	}
+	if (sim && *(volatile u32 *)0x80003F18 && st.vs && st.ps) {         /* harness: shader pairs that draw */
+		static u32 pairs[512][2]; static int np;
+		u32 a0 = ((u32 *)st.vs)[53], b0 = ((u32 *)st.ps)[42]; int j;
+		for (j = 0; j < np && !(pairs[j][0] == a0 && pairs[j][1] == b0); j++) ;
+		if (j == np && np < 512) {
+			u32 hv = 0x811c9dc5, hp = 0x811c9dc5, z;
+			for (z = 0; z + 4 <= ((u32 *)st.vs)[52] && z < 0x10000; z += 4) hv = (hv ^ *(u32 *)(a0 + z)) * 0x01000193;
+			for (z = 0; z + 4 <= ((u32 *)st.ps)[41] && z < 0x10000; z += 4) hp = (hp ^ *(u32 *)(b0 + z)) * 0x01000193;
+			pairs[np][0] = a0; pairs[np][1] = b0; np++;
+			{ char b[64], *q = fmt_str(b, "PAIR "); q = fmt_hex(q, hv, 8); q = fmt_str(q, " "); fmt_hex(q, hp, 8); LOG(b); }
 		}
 	}
 	if (sim && *(volatile u32 *)0x80003F14) return;                      /* harness: rendering off */
@@ -1195,6 +1217,8 @@ static void render_present(void)
 		}
 		if (n == 59) {                                    /* harness: dump the offscreen targets once */
 			int k;
+			logf_("tri", 0, 0, st_tri, 2); logf_(" rej w<=0", 0, 0, st_w, 2); logf_(" rej area", 0, 0, st_area, 2); logf_(" rej cull", 0, 0, st_cull, 2);
+			logf_(" rej box", 0, 0, st_box, 2); logf_(" px covered", 0, 0, st_cov, 2); logf_(" px z-fail", 0, 0, st_z, 2); logf_(" px written", 0, 0, st_px, 2);
 			for (k = 0; k < nrtb; k++) {
 				char nm[48], *p = fmt_str(nm, "rt");
 				p = fmt_dec(p, k); p = fmt_str(p, "_"); p = fmt_dec(p, (s32)rtbs[k].w); p = fmt_str(p, "x"); p = fmt_dec(p, (s32)rtbs[k].h);
