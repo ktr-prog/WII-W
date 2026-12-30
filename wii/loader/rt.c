@@ -99,7 +99,7 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 #define MEM1_FREE_END 0x80C80000u        /* (the system font is a Latin subset, 170 KB) */
 #define MEM1_SYSGRP 0x80CC0000u           /* GroupScene (matched by its size) */
 #define MEM1_SYSGRP_SIZE 0x007C0000u
-#define MEM1_FRM_START 0x80C80000u        /* MEM1 base heap (frame heap, agl needs 2.25 MB) */
+#define MEM1_FRM_START 0x814E0000u        /* MEM1 base heap (frame heap, agl needs 2.25 MB) */
 #define MEM1_FRM_END 0x8176A000u          /* XFB (640x480 YUY2) from here to the end of MEM1 */
 
 /* expanded heap: first fit, blocks with 16-byte header, kept in a list in address order */
@@ -1246,7 +1246,7 @@ int rt_main(void)
 			u32 *w = (u32 *)ad;
 			if (!bigmem && w[0] == 0x813c02b0 && w[1] == 0x3d000200 && w[2] == 0x801c02ac && w[3] == 0x3908ff80) {
 				w[0] = 0x3d200020;            /* lis r9, 0x20   -> 2 MB MEM2 (render targets are tokens; 1 MB runs out after the first frames) */
-				w[1] = 0x3d000060;            /* lis r8, 0x28   -> 2.5 MB - 0x80 MEM1 (agl needs 2.25 MB there) */
+				w[1] = 0x3d000028;            /* lis r8, 0x28   -> 2.5 MB - 0x80 MEM1 (agl needs 2.25 MB there) */
 				n++;
 			}
 		}
