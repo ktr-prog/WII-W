@@ -901,6 +901,26 @@ static u32 lyt_thunk[5] __attribute__((aligned(32)));
 /* Entry pools of the title list scene objects (0x80577a4c(?, ?, count)) are sized for 300 titles;
    the port lists at most TITLE_MAX. */
 static u32 tpool_thunk[5] __attribute__((aligned(32)));
+/* The message manager loads AllMessage.szs for every language of the region (0x8046fb40, loop over
+   12 language ids, each one 0x804834c4 accepts is loaded). Only the system language is needed;
+   the others (180 KB stubs each) are skipped: "cmpwi r3,0; bne load" -> thunk */
+static u32 msgl_thunk[6] __attribute__((aligned(32)));
+static void msg_lang_only(void)
+{
+	u32 e = 0x8046fbd0, cur = cafe_language();
+	if (*(u32 *)e != 0x2c030000 || *(u32 *)(e + 4) != 0x40820080) { LOG("!! message language loop pattern not found"); return; }
+	msgl_thunk[0] = 0x2c030000;                                  /* cmpwi r3, 0 */
+	msgl_thunk[1] = 0x41820010;                                  /* beq skip */
+	msgl_thunk[2] = 0x2c160000 | (cur & 0xffff);                 /* cmpwi r22, cur */
+	msgl_thunk[3] = 0x40820008;                                  /* bne skip */
+	msgl_thunk[4] = 0x48000000 | ((0x8046fc54 - (u32)&msgl_thunk[4]) & 0x03FFFFFC);   /* b load */
+	msgl_thunk[5] = 0x48000000 | ((0x8046fbd8 - (u32)&msgl_thunk[5]) & 0x03FFFFFC);   /* skip: b next */
+	*(u32 *)e = 0x48000000 | (((u32)msgl_thunk - e) & 0x03FFFFFC);
+	flush_range((u32)msgl_thunk, 24); icache_range((u32)msgl_thunk, 24);
+	flush_range(e, 4); icache_range(e, 4);
+	LOG("messages: system language only");
+}
+
 static void tpool_cap(void)
 {
 	u32 e = 0x80577a64;
@@ -1362,6 +1382,7 @@ int rt_main(void)
 	title_shrink();
 	lyt_text_cap();
 	if (!bigmem) tpool_cap();
+	if (!bigmem) msg_lang_only();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */
 	if (!bigmem && *(u32 *)0x8044966c == (0x48000001 | ((0x80848850 - 0x8044966c) & 0x03FFFFFC))) {
 		group_stub[0] = 0x39600000 | GROUP_STUB_ID;                                  /* li r11, id */
