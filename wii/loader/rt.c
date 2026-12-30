@@ -893,6 +893,7 @@ static void olive_guard(void)
 	LOG("Miiverse calls guarded");
 }
 
+
 /* Layout text boxes get string and glyph buffers for their longest possible text (many hundreds of
    characters each, 12 MB over all screens at 160); cap the length at 64 characters:
    nw::lyt::TextBox::AllocStringBuffer(len) at 0x807fb404, "or. r31,r4,r4" -> thunk */
@@ -1346,6 +1347,16 @@ int rt_main(void)
 			{ 0x8060b0d4, 0x38c00023, 0x38c00002 },
 			{ 0x8060b148, 0x38c00023, 0x38c00002 },
 			{ 0x8060b184, 0x38c00023, 0x38c00002 },
+			/* Mii Plaza only: no account settings scene (5/6); the plaza's checks for the
+			   object that scene registers (manager +0x54, TextAreaPassword) are dropped */
+			{ 0x8061bf48, 0x4be179c1, 0x60000000 },
+			{ 0x805a8cc4, 0x40820010, 0x48000010 },     /* plaza Mii manager: fatal 0x5f */
+			{ 0x806352d8, 0x4082000c, 0x4800000c },     /* fatal 0x7a */
+			{ 0x80624d5c, 0x4182000c, 0x4800000c },     /* fatal 0x9f (account scene objects at +0x48/+0x4c) */
+			{ 0x80619e5c, 0x4be19b91, 0x60000000 },     /* frame loop: no update of the removed account settings scene */
+			{ 0x8061a830, 0x4e800421, 0x60000000 },     /* frame loop: no calc of the removed account settings scene */
+			{ 0x8056d924, 0x4800dc09, 0x60000000 },     /* frame loop: no Miiverse (Olive) update */
+			{ 0x8056d92c, 0x480089cd, 0x60000000 },     /* frame loop: no SpotPass (BOSS) update */
 			{ 0x809472cc, 0x831d0000, 0x3b000002 },     /* agl render layers: 10 buffered frames -> 2 (6.8 MB -> 1.4 MB each) */
 			/* a scene pool of 1024 entries (0x1a8 bytes, 435 KB): 256 here, every bound changes */
 			{ 0x8059ecdc, 0x38600400, 0x38600100 },
