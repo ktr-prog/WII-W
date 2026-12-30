@@ -93,3 +93,15 @@ uses (the Mii buttons are GamePad touch targets) so the app grid scene can go.
 
 Harness: ALLOCLOG=1 writes /tmp/alloclive.txt (live bytes per site) and /tmp/alloclivefile.txt
 (live bytes per preceding resource name); HEAPLOG=1 logs group heap creators.
+
+### Plaza-only rewrite: where the Scene memory goes (live, per call in Men init 0x806195fc)
+- 0x806199bc -> 0x8061b820 (3D scenes + layers + **app grid scene build 0x8061bdbc**): 9.5 MB.
+  App grid part 4.4 MB: launcher +0x50 (0x8060aefc) 2.0, GamePad Mii buttons +0x54 (0x805b82b8,
+  built with DRC layer descriptors only) 1.8, +0x48-object 0.45, +0x4c (0x805fd5f0) 0.14.
+- 0x806198ec -> 0x8056a55c (start: TexHeap for app grid title icons, ...): 4.7 MB.
+- 0x80619658 -> 0x80664d40: 1.5 MB; 0x8061971c: 0.8; 0x80619994 (lounge background): 0.8;
+  0x80619668 (MenNimMgr 0x8066ba78): 0.56; 0x80619630: 0.56; 0x80619644: 0.45.
+- The plaza Mii manager (0x805a8c78) keeps the GamePad Mii buttons at +0x1c and uses their
+  sub-objects +4/+8/+0xc in ~30 methods (0x805a8d74 .. 0x805b130c): these uses go, then the app
+  grid scene build and its frame-loop calls (0x80619e54, 0x8061a128, 0x8061a1e0, 0x8061a720,
+  0x8061a748, 0x8061a81c, 0x8061aa14, 0x8061aba8, 0x8061aec8, 0x80619af0) go too.
