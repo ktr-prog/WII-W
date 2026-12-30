@@ -1392,6 +1392,9 @@ int rt_main(void)
 			{ 0x8061a830, 0x4e800421, 0x60000000 },     /* frame loop: no calc of the removed account settings scene */
 			{ 0x8056d924, 0x4800dc09, 0x60000000 },     /* frame loop: no Miiverse (Olive) update */
 			{ 0x8056d92c, 0x480089cd, 0x60000000 },     /* frame loop: no SpotPass (BOSS) update */
+			/* no sensor bar picture: Model/Wii.szs (SensorBar.tga) and its SensorBarTexHeap are not loaded */
+			{ 0x8056aaa8, 0x3d2080aa, 0x48000148 },
+			{ 0x8061f8dc, 0x4bf4faf5, 0x60000000 },     /* its getter returns no texture */
 			{ 0x80448e08, 0x4bfffc7d, 0x60000000 },     /* TV/DRC enable: no copy of the last app frame (GX2GetLastFrame is always 0) */
 			/* Mii Plaza only: the news panels of the app grid (LoungeNews, CaffeineNews) are not set up */
 			{ 0x80614de0, 0x4bffdd05, 0x60000000 },
