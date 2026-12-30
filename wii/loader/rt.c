@@ -98,7 +98,7 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 #define MEM1_FREE_END 0x80C80000u        /* (the system font is a Latin subset, 170 KB) */
 #define MEM1_SYSGRP 0x80CC0000u           /* GroupScene (matched by its size) */
 #define MEM1_SYSGRP_SIZE 0x007C0000u
-#define MEM1_FRM_START 0x814E0000u        /* MEM1 base heap (frame heap, agl needs 2.25 MB) */
+#define MEM1_FRM_START 0x80C80000u        /* MEM1 base heap (frame heap, agl needs 2.25 MB) */
 #define MEM1_FRM_END 0x8176A000u          /* XFB (640x480 YUY2) from here to the end of MEM1 */
 
 /* expanded heap: first fit, blocks with 16-byte header, kept in a list in address order */
@@ -1053,7 +1053,7 @@ static struct { u32 size, addr, done; } mem1_groups[] = {
    on real memory); measured in the harness */
 /* Heaps the Mii Plaza and the TV screens never touch shrink to req / div (at least min). */
 static const struct { u32 lr, min, div; } heap_fit[] = {
-	{ 0x804f108c, 0x10000, 64 },    /* 61 MB, 6.2 MB, 5.6 MB (nested) */
+	{ 0x804f108c, 0x80000, 0 },    /* 61 MB, 6.2 MB, 5.6 MB (nested) */
 	{ 0x8057b228, 0x10000, 0 },     /* 46 MB TopicDataHolder (Miiverse) */
 	{ 0x8057b4ec, 0x10000, 0 },     /* 41 MB OliveHeap (Miiverse) */
 	{ 0x80664d9c, 0x4000, 0 },     /* 10 MB */
@@ -1245,7 +1245,7 @@ int rt_main(void)
 			u32 *w = (u32 *)ad;
 			if (!bigmem && w[0] == 0x813c02b0 && w[1] == 0x3d000200 && w[2] == 0x801c02ac && w[3] == 0x3908ff80) {
 				w[0] = 0x3d200020;            /* lis r9, 0x20   -> 2 MB MEM2 (render targets are tokens; 1 MB runs out after the first frames) */
-				w[1] = 0x3d000028;            /* lis r8, 0x28   -> 2.5 MB - 0x80 MEM1 (agl needs 2.25 MB there) */
+				w[1] = 0x3d000060;            /* lis r8, 0x28   -> 2.5 MB - 0x80 MEM1 (agl needs 2.25 MB there) */
 				n++;
 			}
 		}
@@ -1257,7 +1257,7 @@ int rt_main(void)
 		u32 ad, n = 0;
 		for (ad = H->base; ad < H->base + H->size - 12; ad += 4) {
 			u32 *w = (u32 *)ad;
-			if (!bigmem && w[0] == 0x9001000c && w[1] == 0x3c6004b0 && w[2] == 0x93810010) { w[1] = 0x3c600008; n++; }
+			if (!bigmem && w[0] == 0x9001000c && w[1] == 0x3c6004b0 && w[2] == 0x93810010) { w[1] = 0x3c600020; n++; }
 		}
 		LOG(n ? "TexHeap resized (75 MB -> 1.5 MB)" : "!! TexHeap pattern not found");
 	}
@@ -1350,9 +1350,13 @@ int rt_main(void)
 			/* Mii Plaza only: no account settings scene (5/6); the plaza's checks for the
 			   object that scene registers (manager +0x54, TextAreaPassword) are dropped */
 			{ 0x8061bf48, 0x4be179c1, 0x60000000 },
+			{ 0x8061bf10, 0x4be89235, 0x60000000 },     /* ... and its layers are not registered for drawing */
 			{ 0x805a8cc4, 0x40820010, 0x48000010 },     /* plaza Mii manager: fatal 0x5f */
 			{ 0x806352d8, 0x4082000c, 0x4800000c },     /* fatal 0x7a */
 			{ 0x80624d5c, 0x4182000c, 0x4800000c },     /* fatal 0x9f (account scene objects at +0x48/+0x4c) */
+			{ 0x80433afc, 0x881c0024, 0x801c0030 },     /* scene draw: a scene that is not built (no layout set at +0x30) */
+			{ 0x80433b0c, 0x4082000c, 0x41820024 },     /* is not drawn (was fatal 0xc4 for "not initialized") */
+			{ 0x80433b10, 0x386000c4, 0x48000008 },
 			{ 0x80619e5c, 0x4be19b91, 0x60000000 },     /* frame loop: no update of the removed account settings scene */
 			{ 0x8061a830, 0x4e800421, 0x60000000 },     /* frame loop: no calc of the removed account settings scene */
 			{ 0x8056d924, 0x4800dc09, 0x60000000 },     /* frame loop: no Miiverse (Olive) update */
