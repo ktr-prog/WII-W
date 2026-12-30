@@ -257,6 +257,16 @@ H(FSOpenFile)
 		*(s32 *)a[4] = hd;
 		return R(FS_OK);
 	}
+	if (sim && *(volatile u32 *)0x80003F40) {           /* harness OPENBT=<substring>: who opens it */
+		const char *pat = (const char *)0x80003F40, *q = (const char *)a[2];
+		int i, j, hit = 0;
+		for (i = 0; q[i] && !hit; i++) { for (j = 0; pat[j] && q[i + j] == pat[j]; j++) continue; if (!pat[j]) hit = 1; }
+		if (hit) {
+			u32 sp = (u32)stk - 8, k;
+			logf_("OPENBT lr", 0, 0, stk[-1], 1);
+			for (k = 0; k < 26 && sp >= 0x80000000u && sp < 0xA0000000u; k++) { sp = *(u32 *)sp; if (sp < 0x80000000u || sp >= 0xA0000000u) break; logf_("   bt", 0, 0, *(u32 *)(sp + 4), 1); }
+		}
+	}
 	return R(fs_open((const char *)a[2], (s32 *)a[4], 0));
 }
 H(FSCloseFile) { struct fh *h = fh_of(a[2]); UNUSED; if (h) h->used = 0; return R(FS_OK); }

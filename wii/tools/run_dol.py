@@ -32,6 +32,7 @@ uc.mem_write(0x80003F00, struct.pack(">I", 0x53494D55))
 if os.environ.get("BIGMEM"): uc.mem_write(0x80003F04, struct.pack(">I", 0x4249474D))
 if os.environ.get("TRACEFRAME"): uc.mem_write(0x80003F08, struct.pack(">I", int(os.environ["TRACEFRAME"])))
 if os.environ.get("SURFLOG"): uc.mem_write(0x80003F10, struct.pack(">I", 1))
+if os.environ.get("OPENBT"): uc.mem_write(0x80003F40, os.environ["OPENBT"].encode()[:31] + b"\0")
 if os.environ.get("SHADERLOG"): uc.mem_write(0x80003F18, struct.pack(">I", 1))
 if os.environ.get("NORENDER"): uc.mem_write(0x80003F14, struct.pack(">I", 1))
 if os.environ.get("SCENEBIG"): uc.mem_write(0x80003F1C, struct.pack(">I", 0x53434E42))   # GroupScene: 64 MB at 0x94000000

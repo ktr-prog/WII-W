@@ -1362,6 +1362,9 @@ int rt_main(void)
 			{ 0x8061a830, 0x4e800421, 0x60000000 },     /* frame loop: no calc of the removed account settings scene */
 			{ 0x8056d924, 0x4800dc09, 0x60000000 },     /* frame loop: no Miiverse (Olive) update */
 			{ 0x8056d92c, 0x480089cd, 0x60000000 },     /* frame loop: no SpotPass (BOSS) update */
+			/* Mii Plaza only: the news panels of the app grid (LoungeNews, CaffeineNews) are not set up */
+			{ 0x80614de0, 0x4bffdd05, 0x60000000 },
+			{ 0x80614e00, 0x4bfea545, 0x60000000 },
 			{ 0x809472cc, 0x831d0000, 0x3b000002 },     /* agl render layers: 10 buffered frames -> 2 (6.8 MB -> 1.4 MB each) */
 			/* a scene pool of 1024 entries (0x1a8 bytes, 435 KB): 256 here, every bound changes */
 			{ 0x8059ecdc, 0x38600400, 0x38600100 },
