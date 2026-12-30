@@ -1163,7 +1163,11 @@ static u64 group_create(u32 *a, u32 lr)
 		else LOG("!! group heap in MEM1 not registered");
 		return R(h);
 	}
-	return R(call_menu(0x80848850, a[0], a[1], a[2], a[3], a[4], 0));
+	{
+		u32 h = call_menu(0x80848850, a[0], a[1], a[2], a[3], a[4], 0);
+		if (sim && *(volatile u32 *)0x80003F20) { logf_("heap create lr", 0, 0, lr, 1); logf_("   size", 0, 0, a[0], 1); logf_("   heap", 0, 0, h, 1); }
+		return R(h);
+	}
 }
 
 u64 hle_dispatch(u32 id, u32 *a, double *f, u32 *stk)

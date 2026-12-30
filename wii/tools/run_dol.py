@@ -41,6 +41,7 @@ if os.environ.get("TRACEFRAME"): uc.mem_write(0x80003F08, struct.pack(">I", int(
 if os.environ.get("SURFLOG"): uc.mem_write(0x80003F10, struct.pack(">I", 1))
 if os.environ.get("OPENBT"): uc.mem_write(0x80003F40, os.environ["OPENBT"].encode()[:31] + b"\0")
 if os.environ.get("SHADERLOG"): uc.mem_write(0x80003F18, struct.pack(">I", 1))
+if os.environ.get("HEAPLOG"): uc.mem_write(0x80003F20, struct.pack(">I", 1))
 if os.environ.get("NORENDER"): uc.mem_write(0x80003F14, struct.pack(">I", 1))
 if os.environ.get("SCENEBIG"): uc.mem_write(0x80003F1C, struct.pack(">I", 0x53434E42))   # GroupScene: 64 MB at 0x94000000
 uc.reg_write(UC_PPC_REG_1, syms["__stack_top"] - 64)
@@ -195,6 +196,7 @@ if os.environ.get("HEAPSTAT"):
 # sead allocator wrappers), with the group heap the block landed in -> /tmp/alloclog.txt
 allocs = {}
 byfile = {}
+resnames = set()
 _lo = [0, "(start)"]
 if os.environ.get("ALLOCLOG"):
     def _al(u, a, s_, d):
@@ -218,7 +220,7 @@ if os.environ.get("ALLOCLOG"):
         try:
             p, = struct.unpack(">I", u.mem_read(u.reg_read(reg), 4))
             nm = bytes(u.mem_read(p, 64)).split(b"\0")[0].decode("latin1")
-            if nm and nm.isprintable(): _lo[1] = nm
+            if nm and nm.isprintable(): _lo[1] = nm; resnames.add(nm)
         except Exception: pass
     for _ra in (0x8048d6d8, 0x8048d83c): uc.hook_add(UC_HOOK_CODE, _rname, begin=_ra, end=_ra)
 def alloc_write():
@@ -239,6 +241,8 @@ def alloc_write():
     for (h, fn, site), (b, n) in byfile.items():
         if site in hc: continue
         k = (region(h), fn, site); t = tf.setdefault(k, [0, 0]); t[0] += b; t[1] += n
+    with open("/tmp/resnames.txt", "w") as f:
+        f.write("\n".join(sorted(resnames)) + "\n")
     with open("/tmp/allocfile.txt", "w") as f:
         for (g, fn, site), (b, n) in sorted(tf.items(), key=lambda kv: -kv[1][0]):
             if b >= 16384: f.write(f"{b/1048576:8.2f} MB {n:6d}x {g:5s} {site:#x} after {fn}\n")
