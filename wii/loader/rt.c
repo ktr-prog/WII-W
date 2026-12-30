@@ -456,7 +456,7 @@ H(OSReport) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[0], a,
 H(COSWarn) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[1], a, 2, f, 0, stk); logf_("COSWarn: ", b, 0, 0, 0); return 0; }
 H(OSLogPrintf) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[3], a, 4, f, 0, stk); logf_("OSLog: ", b, 0, 0, 0); return 0; }
 H(OSConsoleWrite) { char b[160]; u32 n = a[1] < 159 ? a[1] : 159; UNUSED; mcpy(b, (void *)a[0], n); b[n] = 0; logf_("Console: ", b, 0, 0, 0); return 0; }
-H(OSPanic) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[2], a, 3, f, 0, stk); logf_("OSPanic: ", (const char *)a[0], 0, a[1], 2); logf_("  msg: ", b, 0, 0, 0); logf_("  fmt: ", (const char *)a[2], " LR", stk[-1], 1); backtrace((u32 *)(stk - 2)); for (;;) idle_poll(); return 0; }
+H(OSPanic) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[2], a, 3, f, 0, stk); logf_("OSPanic: ", (const char *)a[0], 0, a[1], 2); logf_("  msg: ", b, 0, 0, 0); logf_("  fmt: ", (const char *)a[2], " LR", stk[-1], 1); if (heap_mem2) { logf_("  MEM2 free", 0, 0, exph_free_total(heap_mem2, 0), 1); logf_("  largest", 0, 0, exph_free_total(heap_mem2, 1), 1); } backtrace((u32 *)(stk - 2)); for (;;) idle_poll(); return 0; }
 
 static void backtrace(u32 *fp)
 {
