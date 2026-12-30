@@ -1075,6 +1075,7 @@ static const struct { u32 lr, min, div; } heap_fit[] = {
 	{ 0x8057b480, 0x10000, 0 },     /* 5 MB Miiverse heap */
 	{ 0x804b3c4c, 0x40000, 0 },     /* 0.78 MB AccountEulaList */
 	{ 0x80576240, 0x50000, 0 },     /* 18 MB BossHeap (SpotPass, no network): holds BossStorage + Clothes heaps */
+	/* 0x808eaa34 gsys ParticleMgr: size 0 = the rest of agl (~4 MB); 2 MB is not enough */
 	{ 0x80664e4c, 0x4000, 0 },     /* 10 MB H264Heap2nd (no video) */
 };
 static u64 group_create(u32 *a, u32 lr)
@@ -1084,7 +1085,7 @@ static u64 group_create(u32 *a, u32 lr)
 		if (heap_fit[i].lr == lr) {
 			u32 n = heap_fit[i].div ? a[0] / heap_fit[i].div : heap_fit[i].min;
 			if (n < heap_fit[i].min) n = heap_fit[i].min;
-			if (a[0] > n) a[0] = n;
+			if (a[0] > n || a[0] == 0) a[0] = n;           /* 0: "all that is left" */
 			break;
 		}
 	for (i = 0; i < sizeof mem1_groups / sizeof mem1_groups[0]; i++) {
