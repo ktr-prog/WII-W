@@ -61,3 +61,35 @@ Skipping the plaza model preload (0x806199e8) saves only 1.8 MB.
 - Scene 5/6 (0x8061bf48, account settings, AccountSettingMaskLA): skipping saves ~6 MB but
   0x8061d124 -> 0x806352ac then fails an operator new (the scene sets the current heap).
 - MiiNamePlate is built 30 times (0x805b7214 loop, via 0x805f9ab8).
+
+## Real memory, status (Dec 30, night)
+
+Measured in SCENEBIG mode (live bytes at the frame loop) and with the real layout:
+
+| group | need | real layout |
+|---|---|---|
+| Scene | 20.95 MB | 10.9 MB (MEM1 0x80C80000 .. XFB) |
+| Res | 16.6 MB | 17 MB |
+| Gfx | 16 MB | 16 MB |
+| Sys | 6.6 MB | 7 MB |
+| Snd | 4.1 MB | 4.1 MB |
+| Mii | 0.9 MB | 1.06 MB |
+
+Done today: GamePad parts (second LoungeVR, launcher 3D scene, DRC 3D layer attach), dynamic
+textures and FFL render targets as tokens, light map cubes 16 texels, geometry shader ring
+buffers as tokens, MEM1 frame heap moved below the menu image (Scene MEM1 8.4 -> 10.9 MB),
+texstub.py (8x8 textures for 99 non-plaza layouts), msgtrim.py (empty non-plaza texts),
+'Remain' heap given to Res, dynamic texture pool 512 KB, agl work heap 2.5 MB.
+
+Tried and reverted: TextureCreator pools 64/192 KB (needed in the frame loop), Mii slots 12 -> 4
+(no change in Scene).
+
+Only GroupScene is short (~10 MB). The largest removable part is the GamePad app grid scene
+(scene object `Men+0x444`, built at 0x8061bdbc into layers 3D:DRC/2D:DRC: LauncherIcon,
+BtnAccountSelect, PageIndicator, Command*, Folder*, Balloon parts, ...). Skipping its build
+crashes in the plaza Mii manager (0x805a8c78): it keeps `appgrid+0x54` (the GamePad plaza
+"Mii buttons") at +0x1c and uses it in ~40 places (0x805a8cbc .. 0x805b130c). Next: remove those
+uses (the Mii buttons are GamePad touch targets) so the app grid scene can go.
+
+Harness: ALLOCLOG=1 writes /tmp/alloclive.txt (live bytes per site) and /tmp/alloclivefile.txt
+(live bytes per preceding resource name); HEAPLOG=1 logs group heap creators.

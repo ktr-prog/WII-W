@@ -259,6 +259,13 @@ def alloc_write():
     for p_, (h, site, fn, b) in live.items():
         if site in hc: continue
         k = (region(h), site); t = lv.setdefault(k, [0, 0, {}]); t[0] += b; t[1] += 1; t[2][fn] = t[2].get(fn, 0) + b
+    lf = {}
+    for p_, (h, site, fn, b) in live.items():
+        if site in hc: continue
+        k = (region(h), fn); lf[k] = lf.get(k, 0) + b
+    with open("/tmp/alloclivefile.txt", "w") as f:
+        for (g, fn), b in sorted(lf.items(), key=lambda kv: -kv[1]):
+            if b >= 8192: f.write(f"{b/1048576:8.3f} MB {g:5s} {fn}\n")
     with open("/tmp/alloclive.txt", "w") as f:
         for (g, site), (b, n, fns) in sorted(lv.items(), key=lambda kv: -kv[1][0]):
             if b < 16384: continue
