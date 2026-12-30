@@ -439,13 +439,22 @@ H(GX2CopyColorBufferToScanBuffer)
 	char d[64], b[96];
 	UNUSED;
 	if (a[1] == 4 && a[0]) drc_img = *(u32 *)(a[0] + 0x24);
+	if (a[1] == 1 && a[0]) rt_to_tv(a[0]);
 	if (gx2_trace) {
 		ev_name(d, a[1] == 1 ? "scantv" : "scandrc");
 		sim_dump(fmt_str(fmt_str(fmt_str(b, d), "/"), "cb") - 2 ? b : b, a[0], 0x9C);
 	}
 	return 0;
 }
-H(GX2ClearDepthStencilEx) { UNUSED; if (rzb) { u16 zz = (u16)(f[0] <= 0 ? 0 : (f[0] >= 1 ? 65535 : f[0] * 65535)); u32 k; for (k = 0; k < FBW * FBH; k++) rzb[k] = zz; } return 0; }
+H(GX2ClearDepthStencilEx)
+{
+	UNUSED;
+	if (target_select(st.cb) && czb) {                    /* depth of the colour target in use */
+		u16 zz = (u16)(f[0] <= 0 ? 0 : (f[0] >= 1 ? 65535 : f[0] * 65535)); u32 k;
+		for (k = 0; k < (u32)(cw * ch); k++) czb[k] = zz;
+	}
+	return 0;
+}
 H(GX2Invalidate) { UNUSED; if (a[1] && a[2]) tex_invalidate(a[1], a[2]); return 0; }
 
 static void gx2_present(void) { render_present(); }

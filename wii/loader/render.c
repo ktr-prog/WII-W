@@ -17,8 +17,9 @@ static u32 *rfb;                  /* RGBA8888 */
 static u16 *rzb;                  /* depth 0..65535 */
 /* current draw target: the TV picture (rfb/rzb, FBW x FBH) or an offscreen render target */
 static u32 *cfb; static u16 *czb; static s32 cw = FBW, ch = FBH;
-struct rtbuf { u32 img, w, h; u32 *px; u16 *z; };
-static struct rtbuf *rt_find(u32 img);
+struct rtbuf { u32 img, ow, oh, w, h, seq; u32 *px; u16 *z; };
+static struct rtbuf *rt_latest(u32 img);
+static struct rtbuf *rt_find(u32 img, u32 ow, u32 oh);
 
 /* ---------------------------------------------------------------- small float math */
 static float fabsf_(float x) { return x < 0 ? -x : x; }
@@ -608,7 +609,7 @@ static struct tex *tex_get(u32 t)
 	w = s[1]; h = s[2]; fmt = s[5]; img = s[9];
 	if (!img || !w || !h || w > 4096 || h > 4096) return 0;
 	{
-		struct rtbuf *r = rt_find(img);
+		struct rtbuf *r = rt_latest(img);
 		if (r) {                                       /* a render target: its live picture */
 			static struct tex rtt[8]; static int nx;
 			struct tex *x = &rtt[nx++ & 7];
@@ -700,10 +701,11 @@ static int is_rt(u32 img) { int k; for (k = 0; k < nrt; k++) if (rt_img[k] == im
 static struct rtbuf rtbs[64];
 static int nrtb;
 static u32 rt_bump = 0xB0000000u;
-static struct rtbuf *rt_find(u32 img)
+/* keyed by image and size: agl reuses pool memory for targets of different sizes */
+static struct rtbuf *rt_find(u32 img, u32 ow, u32 oh)
 {
 	int k;
-	for (k = 0; k < nrtb; k++) if (rtbs[k].img == img) return &rtbs[k];
+	for (k = 0; k < nrtb; k++) if (rtbs[k].img == img && rtbs[k].ow == ow && rtbs[k].oh == oh) return &rtbs[k];
 	return 0;
 }
 static struct rtbuf *rt_buf(u32 cb)
@@ -712,17 +714,43 @@ static struct rtbuf *rt_buf(u32 cb)
 	struct rtbuf *r;
 	if (!cb) return 0;
 	img = *(u32 *)(cb + 0x24);
-	if ((r = rt_find(img))) return r;
-	if (!(sim && (scene_big || bigmem)) || nrtb >= 64) return 0;          /* hardware: GX layer (to do) */
 	w = *(u32 *)(cb + 4); h = *(u32 *)(cb + 8);
+	if ((r = rt_find(img, w, h))) return r;
+	if (!(sim && (scene_big || bigmem)) || nrtb >= 64) return 0;          /* hardware: GX layer (to do) */
 	if (!w || !h || w > 4096 || h > 4096) return 0;
-	while (w > 160) { w = (w + 1) / 2; h = (h + 1) / 2; }      /* harness: small, the CPU rasterizer is slow */
+	if (w >= 1280) { h = h * FBW / w; w = FBW; }                            /* full-screen layers: TV resolution */
+	else while (w > 160) { w = (w + 1) / 2; h = (h + 1) / 2; }            /* harness: small, the CPU rasterizer is slow */
 	r = &rtbs[nrtb++];
-	r->img = img; r->w = w; r->h = h;
+	r->img = img; r->ow = *(u32 *)(cb + 4); r->oh = *(u32 *)(cb + 8); r->w = w; r->h = h;
 	r->px = (u32 *)rt_bump; rt_bump += (w * h * 4 + 31) & ~31u;
 	r->z = (u16 *)rt_bump; rt_bump += (w * h * 2 + 31) & ~31u;
 	mset(r->px, 0, w * h * 4); mset(r->z, 0xFF, w * h * 2);
 	return r;
+}
+/* the picture last drawn at an image address: agl aliases pool memory, and samples targets
+   through views of other sizes (e.g. a 1280x720 target read as 640x360) */
+static u32 rt_seq;
+static struct rtbuf *rt_latest(u32 img)
+{
+	int k; struct rtbuf *b = 0;
+	for (k = 0; k < nrtb; k++) if (rtbs[k].img == img && (!b || rtbs[k].seq > b->seq)) b = &rtbs[k];
+	return b;
+}
+/* GX2CopyColorBufferToScanBuffer(TV): the colour buffer becomes the TV picture */
+static void rt_to_tv(u32 cb)
+{
+	struct rtbuf *r;
+	u32 x, y;
+	if (!cb || !rfb) return;
+	if (!(r = rt_latest(*(u32 *)(cb + 0x24)))) {
+		static int nl;
+		if (sim && nl++ < 3) { logf_("rt_to_tv: no target for image", 0, 0, *(u32 *)(cb + 0x24), 1); logf_("  size", 0, 0, *(u32 *)(cb + 4), 2); logf_("  targets", 0, 0, (u32)nrtb, 2); }
+		return;
+	}
+	for (y = 0; y < FBH; y++) {
+		const u32 *s = r->px + (y * r->h / FBH) * r->w;
+		for (x = 0; x < FBW; x++) rfb[y * FBW + x] = s[x * r->w / FBW];
+	}
 }
 /* select the draw target of a colour buffer; 0: not drawn */
 static int target_select(u32 cb)
@@ -731,10 +759,10 @@ static int target_select(u32 cb)
 	struct rtbuf *r;
 	if (!cb || !rfb) return 0;
 	w = *(u32 *)(cb + 4); h = *(u32 *)(cb + 8); img = *(u32 *)(cb + 0x24);
-	if (img == drc_img) return 0;
-	if (w >= 1280 && h >= 720 && w <= 1920 && h <= 1080) { cfb = rfb; czb = rzb; cw = FBW; ch = FBH; return 1; }
+	if (img == drc_img || (w == 854 && h == 480)) return 0;                  /* GamePad picture: not shown */
 	if (!(r = rt_buf(cb))) return 0;
 	cfb = r->px; czb = r->z; cw = (s32)r->w; ch = (s32)r->h;
+	r->seq = ++rt_seq;
 	return 1;
 }
 
@@ -1073,7 +1101,7 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 	if (!d.ps->recipe) ps_classify(d.ps);
 	if (d.ps->recipe >= RC_TEX && d.ps->recipe <= RC_TEXCOLOR) {             /* post-processing pass: reads a render target */
 		u32 t = st.tex[d.ps->tex_res & 15];
-		if (t && is_rt(*(u32 *)(t + 0x24)) && !rt_find(*(u32 *)(t + 0x24))) { rskipped++; if (gx2_trace) LOG("  -> skipped: samples a render target not drawn"); return; }
+		if (t && is_rt(*(u32 *)(t + 0x24)) && !rt_latest(*(u32 *)(t + 0x24))) { rskipped++; if (gx2_trace) { LOG("  -> skipped: samples a render target not drawn"); logf_("     tex image", 0, 0, *(u32 *)(t + 0x24), 1); logf_("     w", 0, 0, *(u32 *)(t + 4), 2); logf_("     h", 0, 0, *(u32 *)(t + 8), 2); } return; }
 	}
 	if (!d.ps->recipe) ps_classify(d.ps);
 	d.vsr = vsr; d.psr = psr;
@@ -1164,6 +1192,15 @@ static void render_present(void)
 		if (n == 59 || n == 300) {
 			logf_("render: drawn", 0, 0, rdraws, 2); logf_("render: skipped", 0, 0, rskipped, 2);
 			logf_("render: targets", 0, 0, (u32)nrt, 2); logf_("render: drc", 0, 0, drc_img, 1);
+		}
+		if (n == 59) {                                    /* harness: dump the offscreen targets once */
+			int k;
+			for (k = 0; k < nrtb; k++) {
+				char nm[48], *p = fmt_str(nm, "rt");
+				p = fmt_dec(p, k); p = fmt_str(p, "_"); p = fmt_dec(p, (s32)rtbs[k].w); p = fmt_str(p, "x"); p = fmt_dec(p, (s32)rtbs[k].h);
+				p = fmt_str(p, "_"); p = fmt_hex(p, rtbs[k].img, 8); fmt_str(p, ".rgba");
+				sim_dump(nm, (u32)rtbs[k].px, rtbs[k].w * rtbs[k].h * 4);
+			}
 		}
 		if ((++n % 60) == 0 || n <= 8) {
 			char nm[32], *p = fmt_str(nm, "frame");
