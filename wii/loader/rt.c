@@ -1118,7 +1118,7 @@ static struct { u32 size, addr, done; } mem1_groups[] = {
    on real memory); measured in the harness */
 /* Heaps the Mii Plaza and the TV screens never touch shrink to req / div (at least min). */
 static const struct { u32 lr, min, div; } heap_fit[] = {
-	{ 0x804f108c, 0x80000, 0 },    /* 61 MB, 6.2 MB, 5.6 MB (nested) */
+	{ 0x804f108c, 0x80000, 0 },    /* 61 MB, 6.2 MB, 5.6 MB: TextureCreator icon pools (192 KB is too little) */
 	{ 0x8057b228, 0x10000, 0 },     /* 46 MB TopicDataHolder (Miiverse) */
 	{ 0x8057b4ec, 0x10000, 0 },     /* 41 MB OliveHeap (Miiverse) */
 	{ 0x80664d9c, 0x4000, 0 },     /* 10 MB */
@@ -1295,7 +1295,7 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00700000 }, { "GroupGfx", 0x01000000 }, { "GroupRes", 0x00FA0000 },
+			{ "GroupSys", 0x00700000 }, { "GroupGfx", 0x01000000 }, { "GroupRes", 0x01100000 },
 			{ "GroupSnd", 0x00420000 }, { "GroupScene", SCENE_MEM1_SIZE }, { "GroupMii", 0x00110000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
