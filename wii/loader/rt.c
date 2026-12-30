@@ -92,7 +92,7 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
    files). MEM1 behind the menu image: foreground bucket, runtime data (system font), the menu's
    GroupSys heap (placed here by group_create), the MEM1 frame heap, then the XFB. */
 #define MEM2_START 0x90100000u
-#define MEM2_END 0x930C0000u
+#define MEM2_END 0x93220000u              /* runtime render buffers above, plus 1.1 MB in MEM1 (2.57 MB used) */
 #define MEM2_RT_END 0x933C0000u           /* IOS keeps 0x933E0000 and up */
 #define MEM1_BUCKET 0x80C00000u
 #define MEM1_FREE_START 0x80C40000u       /* runtime data in MEM1 */
@@ -103,7 +103,16 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 /* MEM1 base heap (frame heap, agl needs 2.25 MB): between the end of the runtime (its stack) and
    the menu image at 0x80400000; GroupScene has the MEM1 from the menu's data to the XFB */
 #define MEM1_LOW_END 0x803F0000u
-#define SCENE_MEM1_SIZE (MEM1_FRM_END - 0x80C80000u)
+#define MEM1_FRM_SIZE 0x00030000u
+/* group heap sizes on real memory (measured in the harness, plaza only) and their places:
+   MEM1 0x80C80000..XFB: GroupSys + GroupSnd; MEM1 below the menu image: GroupMii, then the frame
+   heap (agl uses ~128 KB of it); MEM2: GroupScene, GroupRes, GroupGfx */
+#define SYS_SIZE   0x006C0000u
+#define SND_SIZE   0x00420000u
+#define MII_SIZE   0x00110000u
+#define SCENE_SIZE 0x01180000u
+#define RES_SIZE   0x00E40000u
+#define GFX_SIZE   0x01000000u
 
 /* expanded heap: first fit, blocks with 16-byte header, kept in a list in address order */
 struct blk { u32 size; u32 used; struct blk *next; u32 pad; };
@@ -456,7 +465,7 @@ H(OSReport) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[0], a,
 H(COSWarn) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[1], a, 2, f, 0, stk); logf_("COSWarn: ", b, 0, 0, 0); return 0; }
 H(OSLogPrintf) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[3], a, 4, f, 0, stk); logf_("OSLog: ", b, 0, 0, 0); return 0; }
 H(OSConsoleWrite) { char b[160]; u32 n = a[1] < 159 ? a[1] : 159; UNUSED; mcpy(b, (void *)a[0], n); b[n] = 0; logf_("Console: ", b, 0, 0, 0); return 0; }
-H(OSPanic) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[2], a, 3, f, 0, stk); logf_("OSPanic: ", (const char *)a[0], 0, a[1], 2); logf_("  msg: ", b, 0, 0, 0); logf_("  fmt: ", (const char *)a[2], " LR", stk[-1], 1); if (heap_mem2) { logf_("  MEM2 free", 0, 0, exph_free_total(heap_mem2, 0), 1); logf_("  largest", 0, 0, exph_free_total(heap_mem2, 1), 1); } backtrace((u32 *)(stk - 2)); for (;;) idle_poll(); return 0; }
+H(OSPanic) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[2], a, 3, f, 0, stk); logf_("OSPanic: ", (const char *)a[0], 0, a[1], 2); logf_("  msg: ", b, 0, 0, 0); logf_("  fmt: ", (const char *)a[2], " LR", stk[-1], 1); if (heap_mem2) { logf_("  MEM2 free", 0, 0, exph_free_total(heap_mem2, 0), 1); logf_("  largest", 0, 0, exph_free_total(heap_mem2, 1), 1); } if (heap_rt) logf_("  rt free", 0, 0, exph_free_total(heap_rt, 0), 1); if (base_heap[0]) { struct frmh *fh = (struct frmh *)base_heap[0]; logf_("  MEM1 frame free", 0, 0, fh->tail - fh->head, 1); } backtrace((u32 *)(stk - 2)); for (;;) idle_poll(); return 0; }
 
 static void backtrace(u32 *fp)
 {
@@ -510,7 +519,7 @@ H(MEMAllocFromExpHeapEx) { UNUSED; return heap_alloc_any(a[0], a[1], (s32)a[2]);
 H(MEMFreeToExpHeap) { UNUSED; exph_free((struct exph *)a[0], (void *)a[1]); return 0; }
 /* sead makes its root heap from all of MEM2; the menu also allocates from MEM2 directly (the error
    viewer's buffers, ...), so keep some back on real memory */
-#define MEM2_DIRECT_RESERVE 0x00140000u
+#define MEM2_DIRECT_RESERVE 0x00020000u
 H(MEMGetAllocatableSizeForExpHeapEx)
 {
 	u32 n = exph_free_total((struct exph *)a[0], 1);
@@ -1236,9 +1245,12 @@ static void title_shrink(void)
 static u32 group_stub[2] __attribute__((aligned(32)));
 /* group heaps placed in MEM1, matched by their (unique) sizes in the group table */
 static int scene_big;
-static struct { u32 size, addr, done; } mem1_groups[] = {
-	{ SCENE_MEM1_SIZE, 0x80C80000, 0 }, /* GroupScene (ends at the XFB) */
-	{ 0, 0, 1 },                        /* measuring runs: GroupRes */
+static struct { u32 size, addr, done, h; } mem1_groups[] = {
+	{ SYS_SIZE, 0x80C80000, 0 },                 /* GroupSys */
+	{ SND_SIZE, 0x80C80000 + SYS_SIZE, 0 },      /* GroupSnd (ends below the XFB) */
+	{ MII_SIZE, 0, 0 },                          /* GroupMii: at the runtime's stack top (set in rt_main) */
+	{ 0, 0, 1 },                                 /* measuring runs: GroupScene */
+	{ 0, 0, 1 },                                 /* measuring runs: GroupRes */
 };
 /* other sead heaps the menu creates with fixed sizes (return address of the create call -> size
    on real memory); measured in the harness */
@@ -1288,6 +1300,7 @@ static u64 group_create(u32 *a, u32 lr)
 		/* sead finds the heap of a pointer through its root and independent heap lists
 		   (count, capacity, array at 0x80bb33c8): add it there, it is not under the root */
 		ind = (u32 *)0x80bb33c8;
+		mem1_groups[i].h = h;
 		if (h && ind[0] < ind[1] && ind[2]) { ((u32 *)ind[2])[ind[0]] = h; ind[0]++; logf_("group heap placed in MEM1 at", 0, 0, mem1_groups[i].addr, 1); }
 		else LOG("!! group heap in MEM1 not registered");
 		return R(h);
@@ -1370,8 +1383,8 @@ int rt_main(void)
 	/* heaps */
 	bigmem = sim && *(volatile u32 *)0x80003F04 == 0x4249474D;   /* "BIGM": harness maps 256 MB extra */
 	if (sim && *(volatile u32 *)0x80003F1C == 0x53434E42) {      /* "SCNB": measure GroupScene's need */
-		mem1_groups[0].size = 0x04000000; mem1_groups[0].addr = 0x94000000; scene_big = 1;
-		mem1_groups[1].size = 0x03F00000; mem1_groups[1].addr = 0x98000000; mem1_groups[1].done = 0;
+		mem1_groups[3].size = 0x04000000; mem1_groups[3].addr = 0x94000000; mem1_groups[3].done = 0; scene_big = 1;
+		mem1_groups[4].size = 0x03F00000; mem1_groups[4].addr = 0x98000000; mem1_groups[4].done = 0;
 	}
 	if (bigmem) {
 		heap_mem2 = exph_create(0x94000000, 0x38000000);
@@ -1383,7 +1396,9 @@ int rt_main(void)
 	{	/* MEM1: frame heap, from the runtime's stack top (rounded to 64 KB) to below the menu image */
 		extern char __stack_top[];
 		u32 lo = ((u32)__stack_top + 0xFFFF) & ~0xFFFFu;
-		base_heap[0] = frmh_make(lo, MEM1_LOW_END - lo);
+		mem1_groups[2].addr = lo;
+		base_heap[0] = frmh_make(lo + MII_SIZE, MEM1_FRM_SIZE);                      /* agl uses ~128 KB */
+		if (!bigmem) exph_add_region(heap_rt, lo + MII_SIZE + MEM1_FRM_SIZE, MEM1_LOW_END - (lo + MII_SIZE + MEM1_FRM_SIZE));
 	}
 	if (bigmem) base_heap[0] = frmh_make((u32)exph_alloc(heap_mem2, 0x2400000, 64), 0x2400000);   /* like the Wii U's */
 	base_heap[1] = (u32)heap_mem2;                                                  /* MEM2: expanded heap */
@@ -1421,8 +1436,8 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00700000 }, { "GroupGfx", 0x01000000 }, { "GroupRes", 0x01100000 },
-			{ "GroupSnd", 0x00420000 }, { "GroupScene", SCENE_MEM1_SIZE }, { "GroupMii", 0x00110000 },
+			{ "GroupSys", SYS_SIZE }, { "GroupGfx", GFX_SIZE }, { "GroupRes", RES_SIZE },
+			{ "GroupSnd", SND_SIZE }, { "GroupScene", SCENE_SIZE }, { "GroupMii", MII_SIZE },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
@@ -1564,6 +1579,12 @@ int rt_main(void)
 			{ 0x80433b10, 0x386000c4, 0x48000008 },
 			{ 0x805f99ec, 0x38a00001, 0x48000370 },     /* app grid init: only appgrid+0x5c, no launcher, Mii buttons, ... */
 			{ 0x805fa2c0, 0x9421ffe0, 0x4e800020 },     /* app grid draw (Mii buttons, launcher): nothing to draw */
+			/* menu controller image buffer (0x8063da94, filled from title data by 0x8056893c): 600 KB ->
+			   128 KB, with the same limit for the loader (our images are shrunk) */
+			{ 0x8063dae8, 0x3c600009, 0x3c600002 },
+			{ 0x8063daf0, 0x38636000, 0x38630000 },
+			{ 0x8063eb3c, 0x3ca00009, 0x3ca00002 },
+			{ 0x8063eb48, 0x38a56000, 0x38a50000 },
 			{ 0x80619e54, 0x4be19b99, 0x60000000 },     /* frame loop: no update of the GamePad app grid scene */
 			{ 0x8061a81c, 0x4e800421, 0x60000000 },     /* frame loop: no calc of the GamePad app grid scene */
 			{ 0x80619e5c, 0x4be19b91, 0x60000000 },     /* frame loop: no update of the removed account settings scene */
