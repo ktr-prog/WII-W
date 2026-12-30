@@ -1033,27 +1033,27 @@ static const struct { u32 lr, min, div; } heap_fit[] = {
 	{ 0x804f108c, 0x10000, 64 },    /* 61 MB, 6.2 MB, 5.6 MB (nested) */
 	{ 0x8057b228, 0x10000, 0 },     /* 46 MB TopicDataHolder (Miiverse) */
 	{ 0x8057b4ec, 0x10000, 0 },     /* 41 MB OliveHeap (Miiverse) */
-	{ 0x80664d9c, 0x10000, 0 },     /* 10 MB */
+	{ 0x80664d9c, 0x4000, 0 },     /* 10 MB */
 	{ 0x804c6fac, 0x10000, 0 },     /* 8 MB */
 	{ 0x80617534, 0x30000, 0 },     /* 7 MB BootTexWorkHeap: holds the two shrunk boot image buffers */
-	{ 0x804e0b20, 0x20000, 0 },     /* 6.1 MB, holds the next one */
-	{ 0x804e0b60, 0x10000, 0 },     /* 6.1 MB */
+	{ 0x804e0b20, 0x8000, 0 },     /* 6.1 MB, holds the next one */
+	{ 0x804e0b60, 0x4000, 0 },     /* 6.1 MB */
 	{ 0x8057b2f8, 0x10000, 0 },     /* 5 MB */
 	{ 0x8057b3bc, 0x10000, 0 },     /* 5 MB */
 	{ 0x8057b480, 0x10000, 0 },     /* 5 MB */
-	{ 0x80617620, 0x10000, 0 },     /* 3.5 MB */
-	{ 0x8061d048, 0x10000, 0 },     /* 3 MB */
-	{ 0x8061d080, 0x10000, 0 },     /* 2 MB */
-	{ 0x80617664, 0x10000, 0 },     /* 1.65 MB */
+	{ 0x80617620, 0x4000, 0 },     /* 3.5 MB */
+	{ 0x8061d048, 0x4000, 0 },     /* 3 MB */
+	{ 0x8061d080, 0x4000, 0 },     /* 2 MB */
+	{ 0x80617664, 0x4000, 0 },     /* 1.65 MB */
 	{ 0x80575d90, 0x8000, 0 },     /* 1 MB x5 */
-	{ 0x80477644, 0x10000, 0 },     /* MiiWorkHeap 0.42 MB, unused */
+	{ 0x80477644, 0x4000, 0 },     /* MiiWorkHeap 0.42 MB, unused */
 	{ 0x804b4028, 0x20000, 0 },     /* 0.93 MB, 70 KB used */
 	{ 0x80504fdc, 0x10000, 0 },     /* 0.5 MB cURL (no network) */
 	{ 0x805022b4, 0x10000, 0 },     /* 0.25 MB TestConnect (no network) */
 	{ 0x8057b480, 0x10000, 0 },     /* 5 MB Miiverse heap */
 	{ 0x804b3c4c, 0x40000, 0 },     /* 0.78 MB AccountEulaList */
 	{ 0x80576240, 0x50000, 0 },     /* 18 MB BossHeap (SpotPass, no network): holds BossStorage + Clothes heaps */
-	{ 0x80664e4c, 0x10000, 0 },     /* 10 MB H264Heap2nd (no video) */
+	{ 0x80664e4c, 0x4000, 0 },     /* 10 MB H264Heap2nd (no video) */
 };
 static u64 group_create(u32 *a, u32 lr)
 {
@@ -1303,6 +1303,16 @@ int rt_main(void)
 			{ 0x804e32f0, 0x2c00474a, 0x2c000200 },     /* GetPlayDiaryMaxLength check (HLE returns 0x200) */
 			{ 0x804e4210, 0x38c0474a, 0x38c00200 },     /* GetPlayDiary buffer lengths */
 			{ 0x804e4244, 0x38c0474a, 0x38c00200 },
+			/* a scene pool of 1024 entries (0x1a8 bytes, 435 KB): 256 here, every bound changes */
+			{ 0x8059ecdc, 0x38600400, 0x38600100 },
+			{ 0x8059ed3c, 0x38800400, 0x38800100 },
+			{ 0x8059ede4, 0x3b600400, 0x3b600100 },
+			{ 0x8059ee84, 0x281c0400, 0x281c0100 },
+			{ 0x8059ee98, 0x2c1c0400, 0x2c1c0100 },
+			{ 0x8059f070, 0x2c000400, 0x2c000100 },
+			{ 0x8059f0c0, 0x2c1a0400, 0x2c1a0100 },
+			{ 0x8059f104, 0x281a0400, 0x281a0100 },
+			{ 0x8059f230, 0x281d0400, 0x281d0100 },
 		};
 		unsigned q, n = 0;
 		for (q = 0; q < sizeof fix / sizeof fix[0]; q++)
