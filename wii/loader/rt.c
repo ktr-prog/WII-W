@@ -965,6 +965,26 @@ static void lyt_text_cap(void)
 	LOG("layout text buffers capped");
 }
 
+/* agl's dynamic texture pools (0x809bf754(pool, surface, ...)) only hold render targets: the GPU
+   draws them, the CPU never fills them, and here our GX layer keeps them. A token block each, so
+   the 256 KB MEM1 pool does not run out on the 320x180 mip chains of the render passes. */
+static u32 dyntex_thunk[6] __attribute__((aligned(32)));
+static void dyntex_token(void)
+{
+	u32 e = 0x809bf754;
+	if (*(u32 *)e != 0x7c0802a6) { LOG("!! dynamic texture pool pattern not found"); return; }
+	dyntex_thunk[0] = 0x38000800;                               /* li r0, 0x800 */
+	dyntex_thunk[1] = 0x90040024;                               /* stw r0, 0x24(r4)  imageSize */
+	dyntex_thunk[2] = 0x38000000;                               /* li r0, 0 */
+	dyntex_thunk[3] = 0x9004002c;                               /* stw r0, 0x2c(r4)  mipSize */
+	dyntex_thunk[4] = 0x7c0802a6;                               /* mflr r0 */
+	dyntex_thunk[5] = 0x48000000 | ((e + 4 - (u32)&dyntex_thunk[5]) & 0x03FFFFFC);
+	flush_range((u32)dyntex_thunk, 24); icache_range((u32)dyntex_thunk, 24);
+	*(u32 *)e = 0x48000000 | (((u32)dyntex_thunk - e) & 0x03FFFFFC);
+	flush_range(e, 4); icache_range(e, 4);
+	LOG("dynamic textures are tokens");
+}
+
 /* memcpy of a text box string; a tag (0x0e group type size params / 0x0f group type) that no
    longer fits ends the string where it starts */
 static u64 lyt_copy(u32 *a)
@@ -1392,6 +1412,12 @@ int rt_main(void)
 			{ 0x8061a830, 0x4e800421, 0x60000000 },     /* frame loop: no calc of the removed account settings scene */
 			{ 0x8056d924, 0x4800dc09, 0x60000000 },     /* frame loop: no Miiverse (Olive) update */
 			{ 0x8056d92c, 0x480089cd, 0x60000000 },     /* frame loop: no SpotPass (BOSS) update */
+			/* lounge room (LoungeVR): one instance (TV plaza) instead of two; the second one was the
+			   GamePad app grid background in the launcher 3D scene */
+			{ 0x8056197c, 0x38a00002, 0x38a00001 },
+			{ 0x80561a88, 0x4bee179d, 0x480000e0 },
+			{ 0x80561b6c, 0x93b80114, 0x60000000 },
+			{ 0x80561b78, 0x901800dc, 0x60000000 },
 			/* no sensor bar picture: Model/Wii.szs (SensorBar.tga) and its SensorBarTexHeap are not loaded */
 			{ 0x8056aaa8, 0x3d2080aa, 0x48000148 },
 			{ 0x8061f8dc, 0x4bf4faf5, 0x60000000 },     /* its getter returns no texture */
@@ -1440,6 +1466,7 @@ int rt_main(void)
 	nim_shrink();
 	title_shrink();
 	lyt_text_cap();
+	if (!bigmem) dyntex_token();
 	if (!bigmem) tpool_cap();
 	if (!bigmem) msg_lang_only();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */

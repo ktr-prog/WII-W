@@ -191,6 +191,61 @@ if os.environ.get("HEAPSTAT"):
         if lr not in _hooked:
             _hooked.add(lr); u.hook_add(UC_HOOK_CODE, _ret, begin=lr, end=lr)
     uc.hook_add(UC_HOOK_CODE, _create, begin=0x80848850, end=0x80848850)
+# ALLOCLOG: bytes allocated per caller (sead::ExpHeap::alloc 0x808497a8, first frame outside the
+# sead allocator wrappers), with the group heap the block landed in -> /tmp/alloclog.txt
+allocs = {}
+byfile = {}
+_lo = [0, "(start)"]
+if os.environ.get("ALLOCLOG"):
+    def _al(u, a, s_, d):
+        size = u.reg_read(UC_PPC_REG_4); lr = u.reg_read(UC_PPC_REG_LR); sp = u.reg_read(UC_PPC_REG_1)
+        ch = [lr]
+        try:
+            for _ in range(6):
+                sp, = struct.unpack(">I", u.mem_read(sp, 4))
+                if not sp: break
+                ch.append(struct.unpack(">I", u.mem_read(sp + 4, 4))[0])
+        except Exception: pass
+        site = next((c for c in ch if not (0x8082cc00 <= c < 0x8082d600 or 0x80848000 <= c < 0x8084c000)), lr)
+        e = allocs.setdefault((u.reg_read(UC_PPC_REG_3), site), [0, 0]); e[0] += size; e[1] += 1
+        while _lo[0] < len(lines):
+            l = lines[_lo[0]]; _lo[0] += 1
+            if "FS: open " in l: _lo[1] = l.split("FS: open ")[1].split()[0].rsplit("/", 1)[-1]
+        e = byfile.setdefault((u.reg_read(UC_PPC_REG_3), _lo[1], site), [0, 0]); e[0] += size; e[1] += 1
+    uc.hook_add(UC_HOOK_CODE, _al, begin=0x808497a8, end=0x808497a8)
+    def _rname(u, a, s_, d):
+        reg = UC_PPC_REG_3 if a == 0x8048d6d8 else UC_PPC_REG_4
+        try:
+            p, = struct.unpack(">I", u.mem_read(u.reg_read(reg), 4))
+            nm = bytes(u.mem_read(p, 64)).split(b"\0")[0].decode("latin1")
+            if nm and nm.isprintable(): _lo[1] = nm
+        except Exception: pass
+    for _ra in (0x8048d6d8, 0x8048d83c): uc.hook_add(UC_HOOK_CODE, _rname, begin=_ra, end=_ra)
+def alloc_write():
+    if not allocs: return
+    hc = {0x8083c65c, 0x8083d60c, 0x8083d6a8, 0x8083d740, 0x80839758, 0x8002b2ec, 0x8047dc64}
+    def region(h):
+        try: st = struct.unpack(">I", uc.mem_read(h + 0x18, 4))[0]
+        except Exception: return "?"
+        for lo, hi, nm in ((0x94000000, 0x98000000, "Scene"), (0x98000000, 0x9C000000, "Res"),
+                           (0x80000000, 0x81800000, "MEM1"), (0x90000000, 0x94000000, "MEM2")):
+            if lo <= st < hi: return nm
+        return "?"
+    tot = {}
+    for (h, site), (b, n) in allocs.items():
+        if site in hc: continue
+        k = (region(h), site); t = tot.setdefault(k, [0, 0]); t[0] += b; t[1] += n
+    tf = {}
+    for (h, fn, site), (b, n) in byfile.items():
+        if site in hc: continue
+        k = (region(h), fn, site); t = tf.setdefault(k, [0, 0]); t[0] += b; t[1] += n
+    with open("/tmp/allocfile.txt", "w") as f:
+        for (g, fn, site), (b, n) in sorted(tf.items(), key=lambda kv: -kv[1][0]):
+            if b >= 16384: f.write(f"{b/1048576:8.2f} MB {n:6d}x {g:5s} {site:#x} after {fn}\n")
+    with open("/tmp/alloclog.txt", "w") as f:
+        for (g, site), (b, n) in sorted(tot.items(), key=lambda kv: -kv[1][0]):
+            if b < 16384: continue
+            f.write(f"{b/1048576:8.2f} MB {n:6d}x {g:5s} site {site:#x}\n")
 def heap_scan():
     for h, v in heaps.items():
         try:
@@ -229,7 +284,7 @@ while True:
         pc = uc.reg_read(UC_PPC_REG_PC)
         executed += CHUNK
         prof[pc & ~0xFF] = prof.get(pc & ~0xFF, 0) + 1
-        if heaps and executed % (CHUNK * 5) == 0: heap_scan()
+        if heaps and executed % (CHUNK * 5) == 0: heap_scan(); alloc_write()
         if any("OSPanic" in l for l in lines[-20:]) and len(lines) and lines[-1].startswith("  bt"):
             stuck = globals().get("stuck", 0) + 1; globals()["stuck"] = stuck
             if stuck > 3: break
@@ -282,6 +337,7 @@ if os.environ.get("SAVEEND"):
     open("/tmp/endmem.bin", "wb").write(bytes(uc.mem_read(ad, ln))); print(f"saved {ln:#x} bytes at {ad:#x} to /tmp/endmem.bin")
 if heaps:
     heap_scan()
+    alloc_write()
     rows = sorted(heaps.items(), key=lambda kv: -kv[1][0])
     with open("/tmp/heapstat.txt", "w") as f:
         for h, (size, lr, mf, *_r) in rows:

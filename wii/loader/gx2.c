@@ -144,9 +144,13 @@ H(GX2CalcSurfaceSizeAndAlignment)
 	u32 *sf = (u32 *)a[0], lr = stk[-1];
 	UNUSED;
 	surface_calc(sf);
+	if (sim && *(volatile u32 *)0x80003F10) logf_("   surf lr", 0, 0, lr, 1);
 	/* big agl textures are render targets the CPU never fills: no memory for them. Not below
 	   512x512: the sensor bar picture (600x200) is a TGA the CPU decodes into its texture. */
 	if (!bigmem && lr >= AGL_TEXINIT_START && lr < AGL_TEXINIT_END && sf[1] * sf[2] >= 512 * 512) { sf[8] = 0x800; sf[10] = 0; }
+	/* FFL draws each Mii's face, mask and icon (RGBA8 at 0x807ee590) on the GPU: render targets
+	   as well (12 Miis took 3.3 MB of the dynamic texture pool) */
+	else if (!bigmem && lr == 0x807EE590 && (sf[5] & 0xff) == 0x1a) { sf[8] = 0x800; sf[10] = 0; }
 	/* the render layers' light probe cube maps (128x128x6, formats 0x2b/0x33, 1.5-2 MB each) are
 	   GPU-only as well. Not the 0x1d ones: their sizes size a buffer the CPU fills. */
 	else if (!bigmem && lr >= AGL_TEXINIT_START && lr < AGL_TEXINIT_END && sf[3] > 1 &&
