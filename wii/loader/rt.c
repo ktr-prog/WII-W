@@ -1221,7 +1221,7 @@ int rt_main(void)
 	   Shrink them to what fits into the Wii's MEM2; real use is measured on the way. */
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
-			{ "GroupSys", 0x00700000 }, { "GroupGfx", 0x01100000 }, { "GroupRes", 0x00DA0000 },
+			{ "GroupSys", 0x00700000 }, { "GroupGfx", 0x01200000 }, { "GroupRes", 0x00DA0000 },
 			{ "GroupSnd", 0x00420000 }, { "GroupScene", 0x00860000 }, { "GroupMii", 0x00110000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
@@ -1244,7 +1244,7 @@ int rt_main(void)
 		for (ad = H->base; ad < H->base + H->size - 16; ad += 4) {
 			u32 *w = (u32 *)ad;
 			if (!bigmem && w[0] == 0x813c02b0 && w[1] == 0x3d000200 && w[2] == 0x801c02ac && w[3] == 0x3908ff80) {
-				w[0] = 0x3d200010;            /* lis r9, 0x10   -> 1 MB MEM2 (render targets are tokens) */
+				w[0] = 0x3d200020;            /* lis r9, 0x20   -> 2 MB MEM2 (render targets are tokens; 1 MB runs out after the first frames) */
 				w[1] = 0x3d000028;            /* lis r8, 0x28   -> 2.5 MB - 0x80 MEM1 (agl needs 2.25 MB there) */
 				n++;
 			}
@@ -1331,15 +1331,15 @@ int rt_main(void)
 			{ 0x804e32f0, 0x2c00474a, 0x2c000200 },     /* GetPlayDiaryMaxLength check (HLE returns 0x200) */
 			{ 0x804e4210, 0x38c0474a, 0x38c00200 },     /* GetPlayDiary buffer lengths */
 			{ 0x804e4244, 0x38c0474a, 0x38c00200 },
-			/* Mii Plaza: 210 Mii slots (200 visitors + 10) -> 24 (14 + 10); each slot builds Mii models and layouts */
-			{ 0x805b1158, 0x3ac000d2, 0x3ac00018 },
-			{ 0x805b1184, 0x3ac000d2, 0x3ac00018 },
-			{ 0x805b43f4, 0x38a000d2, 0x38a00018 },
-			{ 0x805b4548, 0x388000d2, 0x38800018 },
-			{ 0x805b4474, 0x388000c8, 0x3880000e },
-			{ 0x805b44cc, 0x388000c8, 0x3880000e },
-			{ 0x805b4518, 0x388000c8, 0x3880000e },
-			{ 0x805b4530, 0x388000c8, 0x3880000e },
+			/* Mii Plaza: 210 Mii slots (200 visitors + 10) -> 12 (2 + 10): no visitors offline; each slot builds Mii models, layouts and ~7 face textures */
+			{ 0x805b1158, 0x3ac000d2, 0x3ac0000c },
+			{ 0x805b1184, 0x3ac000d2, 0x3ac0000c },
+			{ 0x805b43f4, 0x38a000d2, 0x38a0000c },
+			{ 0x805b4548, 0x388000d2, 0x3880000c },
+			{ 0x805b4474, 0x388000c8, 0x38800002 },
+			{ 0x805b44cc, 0x388000c8, 0x38800002 },
+			{ 0x805b4518, 0x388000c8, 0x38800002 },
+			{ 0x805b4530, 0x388000c8, 0x38800002 },
 			{ 0x809477ac, 0x807b0270, 0x38600800 },     /* render layer light probe images (GPU-only, 1.5 MB): token memory */
 			{ 0x80947854, 0x807b0278, 0x38600800 },     /* same, second cube map (2 MB) */
 			/* app grid: 35 icon slots per icon set -> 2 (Mii Plaza only for now; each slot is a ~67 KB layout) */
