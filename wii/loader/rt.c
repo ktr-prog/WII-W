@@ -33,6 +33,7 @@ extern void thread_trampoline(void);
 /* simulation flag: the PC-side tracer sets this word before starting (no real hardware) */
 #define SIM_MAGIC (*(volatile u32 *)0x80003F00)
 int sim; static int bigmem;      /* bigmem: measuring run in the harness with lots of extra memory */
+static u32 scene_probe = 0x04000000;   /* measuring run: GroupScene size (harness 0x80003F24 overrides) */
 static int scene_big;            /* measuring run: GroupScene and GroupRes in the harness's extra memory */
 static void backtrace(u32 *fp);
 static void idle_poll(void);
@@ -1356,7 +1357,47 @@ u64 hle_dispatch(u32 id, u32 *a, double *f, u32 *stk)
 /* --------------------------------------------------------------------------------------------- */
 /* exceptions: show where the menu crashed                                                       */
 /* --------------------------------------------------------------------------------------------- */
-/* (later: install handlers at 0x300/0x400/0x700 that print SRR0, DAR and LR) */
+/* Each vector (translation off) saves SRR0/SRR1/DAR/DSISR/LR/r1 at physical 0x3A00, then returns
+   with translation on into exc_show, which prints them on the log screen and stops. */
+#define EXC_SAVE 0x80003A00u
+static void exc_show(void)
+{
+	volatile u32 *v = (volatile u32 *)EXC_SAVE;
+	static const char *names[] = { "?", "?", "machine check", "DSI (data access)", "ISI (instruction fetch)", "?",
+	                               "alignment", "program", "FP unavailable" };
+	u32 id = v[6];
+	logf_("!! CPU exception: ", id < 9 ? names[id] : "?", 0, id << 8, 1);
+	logf_("   pc  (SRR0)", 0, 0, v[0], 1);
+	logf_("   msr (SRR1)", 0, 0, v[1], 1);
+	logf_("   dar", 0, 0, v[2], 1);
+	logf_("   dsisr", 0, 0, v[3], 1);
+	logf_("   lr", 0, 0, v[4], 1);
+	backtrace((u32 *)v[5]);
+	for (;;) idle_poll();
+}
+static void exc_install(void)
+{
+	static const u32 vec[] = { 0x200, 0x300, 0x400, 0x600, 0x700, 0x800 };
+	u32 i, h = (u32)exc_show;
+	if (sim) return;
+	for (i = 0; i < sizeof vec / sizeof vec[0]; i++) {
+		u32 *w = (u32 *)(0x80000000u | vec[i]), n = 0;
+		w[n++] = 0x7c7043a6;                       /* mtsprg0 r3 */
+		w[n++] = 0x7c7a02a6; w[n++] = 0x90603a00;  /* mfsrr0 r3; stw r3, 0x3a00(0) */
+		w[n++] = 0x7c7b02a6; w[n++] = 0x90603a04;  /* mfsrr1 r3; stw r3, 0x3a04(0) */
+		w[n++] = 0x7c7302a6; w[n++] = 0x90603a08;  /* mfdar r3 */
+		w[n++] = 0x7c7202a6; w[n++] = 0x90603a0c;  /* mfdsisr r3 */
+		w[n++] = 0x7c6802a6; w[n++] = 0x90603a10;  /* mflr r3 */
+		w[n++] = 0x90203a14;                       /* stw r1, 0x3a14(0) */
+		w[n++] = 0x38600000 | (vec[i] >> 8); w[n++] = 0x90603a18;   /* li r3, id; stw r3, 0x3a18(0) */
+		w[n++] = 0x3c600000 | (h >> 16); w[n++] = 0x60630000 | (h & 0xFFFF);   /* lis/ori r3, exc_show */
+		w[n++] = 0x7c7a03a6;                       /* mtsrr0 r3 */
+		w[n++] = 0x7c6000a6; w[n++] = 0x60630030;  /* mfmsr r3; ori r3, r3, IR|DR */
+		w[n++] = 0x7c7b03a6;                       /* mtsrr1 r3 */
+		w[n++] = 0x4c000064;                       /* rfi */
+		flush_range((u32)w, n * 4); icache_range((u32)w, n * 4);
+	}
+}
 
 /* --------------------------------------------------------------------------------------------- */
 int rt_main(void)
@@ -1380,11 +1421,13 @@ int rt_main(void)
 	handler = (hle_fn *)handler_store;
 	logged = (u8 *)logged_store;
 
+	exc_install();
 	/* heaps */
 	bigmem = sim && *(volatile u32 *)0x80003F04 == 0x4249474D;   /* "BIGM": harness maps 256 MB extra */
 	if (sim && *(volatile u32 *)0x80003F1C == 0x53434E42) {      /* "SCNB": measure GroupScene's need */
+		if (*(volatile u32 *)0x80003F24) scene_probe = *(volatile u32 *)0x80003F24;
 		mem1_groups[0].done = mem1_groups[1].done = mem1_groups[2].done = 1;   /* sead's list of independent heaps holds few */
-		mem1_groups[3].size = 0x04000000; mem1_groups[3].addr = 0x94000000; mem1_groups[3].done = 0; scene_big = 1;
+		mem1_groups[3].size = scene_probe; mem1_groups[3].addr = 0x94000000; mem1_groups[3].done = 0; scene_big = 1;
 		mem1_groups[4].size = 0x03F00000; mem1_groups[4].addr = 0x98000000; mem1_groups[4].done = 0;
 	}
 	if (bigmem) {
@@ -1447,7 +1490,7 @@ int rt_main(void)
 			if (w[1] == 0x3600000 && w[3] == 0x6400000 && w[5] == 0x6000000) tab = w;
 		}
 		if (tab) {
-			for (k = 0; k < 6; k++) if (!scmp((const char *)tab[k * 2], fit[k].name)) tab[k * 2 + 1] = bigmem ? big[k] : (scene_big && k == 4) ? 0x04000000 : (scene_big && k == 2) ? 0x03F00000 : fit[k].size;
+			for (k = 0; k < 6; k++) if (!scmp((const char *)tab[k * 2], fit[k].name)) tab[k * 2 + 1] = bigmem ? big[k] : (scene_big && k == 4) ? scene_probe : (scene_big && k == 2) ? 0x03F00000 : fit[k].size;
 			LOG("sead heap table resized (883 MB -> 45 MB)");
 		} else LOG("!! sead heap table not found");
 	}
