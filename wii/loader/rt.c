@@ -1309,6 +1309,15 @@ int rt_main(void)
 			{ 0x804e32f0, 0x2c00474a, 0x2c000200 },     /* GetPlayDiaryMaxLength check (HLE returns 0x200) */
 			{ 0x804e4210, 0x38c0474a, 0x38c00200 },     /* GetPlayDiary buffer lengths */
 			{ 0x804e4244, 0x38c0474a, 0x38c00200 },
+			/* Mii Plaza: 210 Mii slots (200 visitors + 10) -> 24 (14 + 10); each slot builds Mii models and layouts */
+			{ 0x805b1158, 0x3ac000d2, 0x3ac00018 },
+			{ 0x805b1184, 0x3ac000d2, 0x3ac00018 },
+			{ 0x805b43f4, 0x38a000d2, 0x38a00018 },
+			{ 0x805b4548, 0x388000d2, 0x38800018 },
+			{ 0x805b4474, 0x388000c8, 0x3880000e },
+			{ 0x805b44cc, 0x388000c8, 0x3880000e },
+			{ 0x805b4518, 0x388000c8, 0x3880000e },
+			{ 0x805b4530, 0x388000c8, 0x3880000e },
 			{ 0x809472cc, 0x831d0000, 0x3b000002 },     /* agl render layers: 10 buffered frames -> 2 (6.8 MB -> 1.4 MB each) */
 			/* a scene pool of 1024 entries (0x1a8 bytes, 435 KB): 256 here, every bound changes */
 			{ 0x8059ecdc, 0x38600400, 0x38600100 },
