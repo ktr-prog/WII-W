@@ -99,8 +99,11 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
 #define MEM1_FREE_END 0x80C80000u        /* (the system font is a Latin subset, 170 KB) */
 #define MEM1_SYSGRP 0x80CC0000u           /* GroupScene (matched by its size) */
 #define MEM1_SYSGRP_SIZE 0x007C0000u
-#define MEM1_FRM_START 0x814E0000u        /* MEM1 base heap (frame heap, agl needs 2.25 MB) */
 #define MEM1_FRM_END 0x8176A000u          /* XFB (640x480 YUY2) from here to the end of MEM1 */
+/* MEM1 base heap (frame heap, agl needs 2.25 MB): between the end of the runtime (its stack) and
+   the menu image at 0x80400000; GroupScene has the MEM1 from the menu's data to the XFB */
+#define MEM1_LOW_END 0x803F0000u
+#define SCENE_MEM1_SIZE (MEM1_FRM_END - 0x80C80000u)
 
 /* expanded heap: first fit, blocks with 16-byte header, kept in a list in address order */
 struct blk { u32 size; u32 used; struct blk *next; u32 pad; };
@@ -1108,7 +1111,7 @@ static u32 group_stub[2] __attribute__((aligned(32)));
 /* group heaps placed in MEM1, matched by their (unique) sizes in the group table */
 static int scene_big;
 static struct { u32 size, addr, done; } mem1_groups[] = {
-	{ 0x00860000, 0x80C80000, 0 },      /* GroupScene (ends at the MEM1 frame heap) */
+	{ SCENE_MEM1_SIZE, 0x80C80000, 0 }, /* GroupScene (ends at the XFB) */
 	{ 0, 0, 1 },                        /* measuring runs: GroupRes */
 };
 /* other sead heaps the menu creates with fixed sizes (return address of the create call -> size
@@ -1251,7 +1254,11 @@ int rt_main(void)
 	heap_mem1 = 0;
 	heap_rt = bigmem ? heap_mem2 : exph_create(MEM2_END, MEM2_RT_END - MEM2_END);
 	heap_rt1 = bigmem ? heap_mem2 : exph_create(MEM1_FREE_START, MEM1_FREE_END - MEM1_FREE_START);
-	base_heap[0] = frmh_make(MEM1_FRM_START, MEM1_FRM_END - MEM1_FRM_START);      /* MEM1: frame heap */
+	{	/* MEM1: frame heap, from the runtime's stack top (rounded to 64 KB) to below the menu image */
+		extern char __stack_top[];
+		u32 lo = ((u32)__stack_top + 0xFFFF) & ~0xFFFFu;
+		base_heap[0] = frmh_make(lo, MEM1_LOW_END - lo);
+	}
 	if (bigmem) base_heap[0] = frmh_make((u32)exph_alloc(heap_mem2, 0x2400000, 64), 0x2400000);   /* like the Wii U's */
 	base_heap[1] = (u32)heap_mem2;                                                  /* MEM2: expanded heap */
 	base_heap[8] = frmh_make(MEM1_BUCKET, MEM1_FREE_START - MEM1_BUCKET);          /* foreground bucket (MEM1, keeps MEM2 in one piece) */
@@ -1289,7 +1296,7 @@ int rt_main(void)
 	{
 		static const struct { const char *name; u32 size; } fit[] = {
 			{ "GroupSys", 0x00700000 }, { "GroupGfx", 0x01000000 }, { "GroupRes", 0x00FA0000 },
-			{ "GroupSnd", 0x00420000 }, { "GroupScene", 0x00860000 }, { "GroupMii", 0x00110000 },
+			{ "GroupSnd", 0x00420000 }, { "GroupScene", SCENE_MEM1_SIZE }, { "GroupMii", 0x00110000 },
 		};
 		static const u32 big[6] = { 0x3600000, 0x6400000, 0x6000000, 0x800000, 0x19000000, 0x8000000 };
 		u32 *tab = 0, ad;
@@ -1312,7 +1319,7 @@ int rt_main(void)
 			u32 *w = (u32 *)ad;
 			if (!bigmem && w[0] == 0x813c02b0 && w[1] == 0x3d000200 && w[2] == 0x801c02ac && w[3] == 0x3908ff80) {
 				w[0] = 0x3d200008;            /* lis r9, 0x8    -> 512 KB MEM2 (all dynamic textures are 2 KB tokens, see dyntex_token) */
-				w[1] = 0x3d000028;            /* lis r8, 0x28   -> 2.5 MB - 0x80 MEM1 (agl needs 2.25 MB there) */
+				w[1] = 0x3d000002;            /* lis r8, 0x2    -> 128 KB - 0x80 MEM1 (tokens only; agl needs 2.25 MB more there) */
 				n++;
 			}
 		}
@@ -1366,6 +1373,8 @@ int rt_main(void)
 			{ 0x808dbd5c, 0x3c600005, 0x3c600002 },     /* gsys work buffers (x4): 320 KB -> 128 KB */
 			{ 0x808d3928, 0x7ce83030, 0x39000020 },     /* gsys contexts 128 -> 32 (22 KB each) */
 			{ 0x808d393c, 0x7d684830, 0x39000020 },     /* ... 512 KB -> 128 KB: 1.6 MB -> 0.4 MB each */
+			{ 0x8092bd54, 0x4182000c, 0x4800000c },     /* geometry shader ring buffers: token sizes (gx2.c), */
+			{ 0x8092bd6c, 0x41820008, 0x48000008 },     /* not n * 16 KB (agl put 2.25 MB of them in MEM1) */
 			{ 0x808ea3d8, 0x801c02ac, 0x3c000028 },     /* agl work heap: 8 MB -> 2.5 MB (2.24 MB used; was 3 MB for the sensor bar texture) */
 			{ 0x80a34fdc, 0x3d400080, 0x3d400001 },     /* drmapp: minimum work memory 8 MB -> 64 KB */
 			{ 0x80a35144, 0x3c600080, 0x3c600001 },     /* drmapp: work memory 8 MB -> 64 KB */

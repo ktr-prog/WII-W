@@ -182,8 +182,10 @@ H(GX2InitFetchShaderEx)
 	}
 	return 0;
 }
-H(GX2CalcGeometryShaderInputRingBufferSize) { UNUSED; return R(a[0] << 14); }
-H(GX2CalcGeometryShaderOutputRingBufferSize) { UNUSED; return R(a[0] << 14); }
+/* geometry shader ring buffers are GPU-only (agl put 2.25 MB of them in MEM1); the Wii has no
+   geometry shaders, so a token size */
+H(GX2CalcGeometryShaderInputRingBufferSize) { UNUSED; return R(bigmem ? a[0] << 14 : 0x100); }
+H(GX2CalcGeometryShaderOutputRingBufferSize) { UNUSED; return R(bigmem ? a[0] << 14 : 0x100); }
 H(GX2GetVertexShaderGPRs) { UNUSED; return R(64); }
 H(GX2GetPixelShaderGPRs) { UNUSED; return R(64); }
 H(GX2GetGeometryShaderGPRs) { UNUSED; return R(32); }
