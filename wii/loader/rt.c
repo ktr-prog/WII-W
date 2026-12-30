@@ -1341,11 +1341,11 @@ int rt_main(void)
 			{ 0x805b4530, 0x388000c8, 0x3880000e },
 			{ 0x809477ac, 0x807b0270, 0x38600800 },     /* render layer light probe images (GPU-only, 1.5 MB): token memory */
 			{ 0x80947854, 0x807b0278, 0x38600800 },     /* same, second cube map (2 MB) */
-			/* app grid: 35 icon slots per icon set -> 20 (each slot is a ~67 KB layout) */
-			{ 0x8060b09c, 0x38c00023, 0x38c00014 },
-			{ 0x8060b0d4, 0x38c00023, 0x38c00014 },
-			{ 0x8060b148, 0x38c00023, 0x38c00014 },
-			{ 0x8060b184, 0x38c00023, 0x38c00014 },
+			/* app grid: 35 icon slots per icon set -> 2 (Mii Plaza only for now; each slot is a ~67 KB layout) */
+			{ 0x8060b09c, 0x38c00023, 0x38c00002 },
+			{ 0x8060b0d4, 0x38c00023, 0x38c00002 },
+			{ 0x8060b148, 0x38c00023, 0x38c00002 },
+			{ 0x8060b184, 0x38c00023, 0x38c00002 },
 			{ 0x809472cc, 0x831d0000, 0x3b000002 },     /* agl render layers: 10 buffered frames -> 2 (6.8 MB -> 1.4 MB each) */
 			/* a scene pool of 1024 entries (0x1a8 bytes, 435 KB): 256 here, every bound changes */
 			{ 0x8059ecdc, 0x38600400, 0x38600100 },
