@@ -969,6 +969,18 @@ static void lyt_text_cap(void)
    draws them, the CPU never fills them, and here our GX layer keeps them. A token block each, so
    the 256 KB MEM1 pool does not run out on the 320x180 mip chains of the render passes. */
 static u32 dyntex_thunk[6] __attribute__((aligned(32)));
+static u32 scene3d_thunk[3] __attribute__((aligned(32)));
+static void scene3d_one(void)
+{
+	u32 e = 0x8061b8e8;
+	if (*(u32 *)e != 0x907b0014) { LOG("!! 3D scene pattern not found"); return; }
+	scene3d_thunk[0] = 0x907b0014;                              /* stw r3, 0x14(r27)  plaza scene */
+	scene3d_thunk[1] = 0x907b0018;                              /* stw r3, 0x18(r27)  (was the launcher scene) */
+	scene3d_thunk[2] = 0x48000000 | ((e + 4 - (u32)&scene3d_thunk[2]) & 0x03FFFFFC);
+	flush_range((u32)scene3d_thunk, 12); icache_range((u32)scene3d_thunk, 12);
+	*(u32 *)e = 0x48000000 | (((u32)scene3d_thunk - e) & 0x03FFFFFC);
+	flush_range(e, 4); icache_range(e, 4);
+}
 static void dyntex_token(void)
 {
 	u32 e = 0x809bf754;
@@ -1412,6 +1424,10 @@ int rt_main(void)
 			{ 0x8061a830, 0x4e800421, 0x60000000 },     /* frame loop: no calc of the removed account settings scene */
 			{ 0x8056d924, 0x4800dc09, 0x60000000 },     /* frame loop: no Miiverse (Olive) update */
 			{ 0x8056d92c, 0x480089cd, 0x60000000 },     /* frame loop: no SpotPass (BOSS) update */
+			/* no launcher 3D scene (GamePad app grid background, 0x8061b8ac); nothing is attached to
+			   the 3D:DRC plaza layer (0x8061bc58); the field points at the plaza scene (thunk) */
+			{ 0x8061b8ac, 0x48278541, 0x48000010 },
+			{ 0x8061bc58, 0x48258e6d, 0x60000000 },
 			/* lounge room (LoungeVR): one instance (TV plaza) instead of two; the second one was the
 			   GamePad app grid background in the launcher 3D scene */
 			{ 0x8056197c, 0x38a00002, 0x38a00001 },
@@ -1467,6 +1483,7 @@ int rt_main(void)
 	title_shrink();
 	lyt_text_cap();
 	if (!bigmem) dyntex_token();
+	scene3d_one();
 	if (!bigmem) tpool_cap();
 	if (!bigmem) msg_lang_only();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */
