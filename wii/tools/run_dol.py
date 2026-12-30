@@ -194,17 +194,19 @@ def heap_scan():
                 node, = struct.unpack(">I", uc.mem_read(node + 4, 4)); n += 1
             if v[0] == 0: v[0] = struct.unpack(">I", uc.mem_read(h + 0x1c, 4))[0]
             if v[2] is None or free < v[2]: v[2] = free
+            if len(v) < 4: v.append(free)
+            else: v[3] = free
         except Exception:
             pass
     heap_write()
 def heap_write():
     rows = sorted(heaps.items(), key=lambda kv: -kv[1][0])
     with open("/tmp/heapstat.txt", "w") as f:
-        for h, (size, lr, mf) in rows:
+        for h, (size, lr, mf, *_r) in rows:
             sz = struct.unpack(">I", uc.mem_read(h + 0x1c, 4))[0]
             used = sz - (mf if mf is not None else sz)
             vt = struct.unpack(">I", uc.mem_read(h + 0xc, 4))[0]
-            f.write(f"{h:#x} lr {lr:#x} size {sz / 1048576:8.2f} MB peak used {used / 1048576:8.2f} MB vt {vt:#x} req {size:#x}\n")
+            f.write(f"{h:#x} lr {lr:#x} size {sz / 1048576:8.2f} MB peak used {used / 1048576:8.2f} MB now {(sz - (heaps[h][3] if len(heaps[h]) > 3 else 0)) / 1048576:8.2f} MB vt {vt:#x} req {size:#x}\n")
 
 pc = syms["rt_main"]
 uc.reg_write(UC_PPC_REG_LR, 0x80003F80)
@@ -274,11 +276,11 @@ if heaps:
     heap_scan()
     rows = sorted(heaps.items(), key=lambda kv: -kv[1][0])
     with open("/tmp/heapstat.txt", "w") as f:
-        for h, (size, lr, mf) in rows:
+        for h, (size, lr, mf, *_r) in rows:
             sz = struct.unpack(">I", uc.mem_read(h + 0x1c, 4))[0]
             used = sz - (mf if mf is not None else sz)
             vt = struct.unpack(">I", uc.mem_read(h + 0xc, 4))[0]
-            f.write(f"{h:#x} lr {lr:#x} size {sz / 1048576:8.2f} MB peak used {used / 1048576:8.2f} MB vt {vt:#x} req {size:#x}\n")
+            f.write(f"{h:#x} lr {lr:#x} size {sz / 1048576:8.2f} MB peak used {used / 1048576:8.2f} MB now {(sz - (heaps[h][3] if len(heaps[h]) > 3 else 0)) / 1048576:8.2f} MB vt {vt:#x} req {size:#x}\n")
     print("heapstat written")
 if os.environ.get("MEMMAP") and os.environ.get("BIGMEM"):
     import numpy as _np
