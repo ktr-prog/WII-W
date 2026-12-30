@@ -39,3 +39,18 @@ Largest resource files: agl_technique.sharcfb (7.0 MB), gsys_system.sharcfb (4.2
 - Options: shrink the entry stride/count in the class code (stride built with lis 1 + 0x2000
   around 0x8066a7e8..0x8066ecd0), or alias the unused buffer pages with the MMU (page table:
   64 header pages + one shared page for all buffers) and place the object in that virtual range.
+
+## Real-memory budget (measured 2026-12-30, SCENEBIG mode, first draw)
+
+| group | need | Wii |
+|---|---|---|
+| Scene | 37.4 MB | 8.4 MB (MEM1) |
+| Res | 24.5 MB | 13.6 MB |
+| Gfx | 17 MB (ParticleMgr takes the rest, needs > 2 MB) | 17 MB |
+| Sys | 6.6 MB | 7 MB |
+| Snd | 4.1 MB | 4.1 MB |
+| Mii | 1.1 MB | 1.1 MB |
+
+Nothing in Scene or Res is transient (current use == peak at first draw). Per part (scene, >= 1 KB
+allocations): app grid + GamePad layers ~10 MB, Mii Plaza + TV layers ~10 MB, shared ~14 MB.
+Skipping the plaza model preload (0x806199e8) saves only 1.8 MB.
