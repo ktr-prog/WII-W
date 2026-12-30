@@ -147,6 +147,10 @@ H(GX2CalcSurfaceSizeAndAlignment)
 	/* big agl textures are render targets the CPU never fills: no memory for them. Not below
 	   512x512: the sensor bar picture (600x200) is a TGA the CPU decodes into its texture. */
 	if (!bigmem && lr >= AGL_TEXINIT_START && lr < AGL_TEXINIT_END && sf[1] * sf[2] >= 512 * 512) { sf[8] = 0x800; sf[10] = 0; }
+	/* the render layers' light probe cube maps (128x128x6, formats 0x2b/0x33, 1.5-2 MB each) are
+	   GPU-only as well. Not the 0x1d ones: their sizes size a buffer the CPU fills. */
+	else if (!bigmem && lr >= AGL_TEXINIT_START && lr < AGL_TEXINIT_END && sf[3] > 1 &&
+	         ((sf[5] & 0xff) == 0x2b || (sf[5] & 0xff) == 0x33)) { sf[8] = 0x800; sf[10] = 0; }
 	return 0;
 }
 H(GX2CalcColorBufferAuxInfo) { UNUSED; if (a[1]) *(u32 *)a[1] = 0; if (a[2]) *(u32 *)a[2] = 0x800; return 0; }
