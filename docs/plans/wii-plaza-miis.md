@@ -210,3 +210,10 @@ Checked: FFL accepts the generated database (verify 0x807e3aa8 returns 1, size 0
 entry getters 0x807e38ac/0x807e38bc are only called inside FFL (0x807e3b20, 0x807e3c90,
 0x807e3e28): the plaza does not read database Miis directly. The plaza's Miis come from the
 topic data path; that is where local entries have to go in.
+
+TopicDataHolder: its name at 0x80aa121c sits in a table of state/holder entries next to
+"OliveFavoritePostDataHolder", preceded by function pointers 0x8057c64c, 0x80482b74, 0x8057c5d4:
+the topic holder belongs to the Olive (Miiverse) module around 0x8057xxxx, the same module whose
+update (0x8056d924 -> 0x8057b558) crashes under KEEPOLV. Local Miis for the plaza therefore mean
+filling the Olive module's topic data without its network library: map 0x8057c5d4/0x8057c64c and
+the crash at 0x80482e94 (null object; MCP_TitleListByAppType is called just before).
