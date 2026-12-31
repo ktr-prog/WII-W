@@ -1686,7 +1686,8 @@ int rt_main(void)
 		};
 		unsigned q, n = 0;
 		for (q = 0; q < sizeof fix / sizeof fix[0]; q++)
-			if (sim && *(volatile u32 *)0x80003F28 && (fix[q][0] == 0x805f99ec || fix[q][0] == 0x805fa2c0 || fix[q][0] == 0x80619e54 || fix[q][0] == 0x8061a81c)) continue;   /* harness KEEPGRID: app grid kept */
+			if (sim && *(volatile u32 *)0x80003F2C && (fix[q][0] == 0x8056d924 || fix[q][0] == 0x8056d92c)) continue;   /* harness KEEPOLV: Olive/BOSS updates kept */
+			else if (sim && *(volatile u32 *)0x80003F28 && (fix[q][0] == 0x805f99ec || fix[q][0] == 0x805fa2c0 || fix[q][0] == 0x80619e54 || fix[q][0] == 0x8061a81c)) continue;   /* harness KEEPGRID: app grid kept */
 			else if (*(u32 *)fix[q][0] == fix[q][1]) { *(u32 *)fix[q][0] = fix[q][2]; n++; }
 		logf_("stub library work memory patches:", 0, 0, n, 2);
 	}

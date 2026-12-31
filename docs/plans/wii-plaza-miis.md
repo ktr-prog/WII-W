@@ -65,3 +65,7 @@ Harness (NORENDER, breakpoints, up to frame 1500): none of 0x805b5298, 0x805b63a
 created: find who creates it (the vtable is not loaded with a plain lis/addi pair; look for its
 allocation size and the callers of its methods through other objects) and whether that path
 depends on the Olive/BOSS updates that `rt.c` patches out (0x8056d924, 0x8056d92c).
+
+`KEEPOLV=1` (harness: the Olive/BOSS update patches left out): the menu crashes early on a null
+pointer at 0x80482e94 (lr 0x80482efc) before any holder method runs; the Olive path needs
+library state the HLE does not provide. Next: find the holder's creator statically instead.
