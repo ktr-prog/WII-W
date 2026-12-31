@@ -243,7 +243,12 @@ struct vmstate {
 	float exp_pos[4], exp_par[16][4];
 	u32 par_written;
 	int ar;
+	int ps;                            /* pixel shader: TEX clauses sample, pixel export */
+	const struct tex *tx[16]; int twrap[16];
+	float exp_col[4];
 };
+struct tex;
+static u32 tex_sample(const struct tex *t, float u, float v, int wrap);
 
 static float bswapf(u32 le) { return uf(__builtin_bswap32(le)); }
 
@@ -407,8 +412,27 @@ static void vm_run(struct vmstate *m, const struct shader *sh)
 				float out[4];
 				int c;
 				for (c = 0; c < 4; c++) { u8 s = e->swz[c]; out[c] = s < 4 ? g[s] : (s == 5 ? 1.0f : 0.0f); }
-				if (e->exp_type == 1 && e->base + k == 60) { m->exp_pos[0] = out[0]; m->exp_pos[1] = out[1]; m->exp_pos[2] = out[2]; m->exp_pos[3] = out[3]; }
+				if (e->exp_type == 0 && e->base + k == 0) { m->exp_col[0] = out[0]; m->exp_col[1] = out[1]; m->exp_col[2] = out[2]; m->exp_col[3] = out[3]; }
+				else if (e->exp_type == 1 && e->base + k == 60) { m->exp_pos[0] = out[0]; m->exp_pos[1] = out[1]; m->exp_pos[2] = out[2]; m->exp_pos[3] = out[3]; }
 				else if (e->exp_type == 2 && e->base + k < 16) { mcpy(m->exp_par[e->base + k], out, 16); m->par_written |= 1u << (e->base + k); }
+			}
+		} else if (e->type == CF_FETCH) {
+			if (active && m->ps) {
+				u32 c;
+				for (c = 0; c < e->count && sh->fe_first[pc] + c < (u32)sh->nfe; c++) {
+					const struct fetch *f = &sh->fe[sh->fe_first[pc] + c];
+					const float *src;
+					float tc[4], *dst;
+					u32 t;
+					if (f->inst < 0x10 || f->inst > 0x1F) continue;
+					src = m->R[f->src & (NREG - 1)];
+					t = m->tx[f->res & 15] ? tex_sample(m->tx[f->res & 15], f->ssel[0] < 4 ? src[f->ssel[0]] : 0, f->ssel[1] < 4 ? src[f->ssel[1]] : 0, m->twrap[f->res & 15]) : 0xFFFFFFFF;
+					tc[0] = (t >> 24) / 255.0f; tc[1] = ((t >> 16) & 255) / 255.0f; tc[2] = ((t >> 8) & 255) / 255.0f; tc[3] = (t & 255) / 255.0f;
+					dst = m->R[f->dst & (NREG - 1)];
+					{ float o[4]; for (k = 0; k < 4; k++) o[k] = dst[k];
+					  for (k = 0; k < 4; k++) { u8 sl = f->dsel[k]; if (sl < 4) o[k] = tc[sl]; else if (sl == 4) o[k] = 0; else if (sl == 5) o[k] = 1; }
+					  for (k = 0; k < 4; k++) dst[k] = o[k]; }
+				}
 			}
 		} else if (e->type == CF_CTRL) {
 			int pop = e->pop;
@@ -942,6 +966,7 @@ struct drawctx {
 	int ps_from_vs[4];                       /* ps input k -> vs param index, -1 none */
 	float sx, sy, ox, oy;                    /* viewport mapping to the framebuffer */
 	struct tex *tex; int wrap;
+	const struct tex *tx[16]; int twrap[16];      /* pixel shader textures by resource */
 	float c0[4], c1[4];                      /* RC_TEXMAD constants */
 	int blend, bsrc, bdst, asrc, adst, sep, ztest, zwrite, zfunc, cull_front, cull_back, atest, afunc;
 	float aref;
@@ -995,11 +1020,22 @@ static float bf(int f, float s, float sa, float dd, float da)
 	return 1;
 }
 
+static float psC[256 * 4];
 static u32 frag(struct drawctx *d, const float in[4][4])
 {
 	float c[4];
 	int k;
 	const struct shader *ps = d->ps;
+	{	/* run the pixel shader: inputs in R0..R3, textures by resource, colour export 0 */
+		static struct vmstate m;
+		for (k = 0; k < 4; k++) { m.R[k][0] = in[k][0]; m.R[k][1] = in[k][1]; m.R[k][2] = in[k][2]; m.R[k][3] = in[k][3]; }
+		m.ps = 1; m.C = psC;
+		for (k = 0; k < 16; k++) { m.blk[k] = (const u32 *)st.pub[k]; m.blklen[k] = st.pubsz[k] / 4; m.tx[k] = d->tx[k]; m.twrap[k] = d->twrap[k]; }
+		m.exp_col[0] = m.exp_col[1] = m.exp_col[2] = 0; m.exp_col[3] = 1;
+		vm_run(&m, ps);
+		for (k = 0; k < 4; k++) { c[k] = m.exp_col[k]; if (!(c[k] > 0)) c[k] = 0; if (c[k] > 1) c[k] = 1; }
+		return rgba((u32)(c[0] * 255 + 0.5f), (u32)(c[1] * 255 + 0.5f), (u32)(c[2] * 255 + 0.5f), (u32)(c[3] * 255 + 0.5f));
+	}
 	switch (ps->recipe) {
 	case RC_TEX: case RC_TEXMAD: case RC_TEXCOLOR: {
 		u32 t = d->tex ? tex_sample(d->tex, in[ps->tex_in & 3][0], in[ps->tex_in & 3][1], d->wrap) : 0xFFFFFFFF;
@@ -1135,7 +1171,7 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 	if (!d.ps->recipe) ps_classify(d.ps);
 	if (d.ps->recipe >= RC_TEX && d.ps->recipe <= RC_TEXCOLOR) {             /* post-processing pass: reads a render target */
 		u32 t = st.tex[d.ps->tex_res & 15];
-		if (t && is_rt(*(u32 *)(t + 0x24)) && !rt_latest(*(u32 *)(t + 0x24))) { rskipped++; if (gx2_trace) { LOG("  -> skipped: samples a render target not drawn"); logf_("     tex image", 0, 0, *(u32 *)(t + 0x24), 1); logf_("     w", 0, 0, *(u32 *)(t + 4), 2); logf_("     h", 0, 0, *(u32 *)(t + 8), 2); } return; }
+		if (0 && t && is_rt(*(u32 *)(t + 0x24)) && !rt_latest(*(u32 *)(t + 0x24))) { rskipped++; if (gx2_trace) { LOG("  -> skipped: samples a render target not drawn"); logf_("     tex image", 0, 0, *(u32 *)(t + 0x24), 1); logf_("     w", 0, 0, *(u32 *)(t + 4), 2); logf_("     h", 0, 0, *(u32 *)(t + 8), 2); } return; }
 	}
 	if (!d.ps->recipe) ps_classify(d.ps);
 	d.vsr = vsr; d.psr = psr;
@@ -1164,6 +1200,15 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 		for (k = 0; k < (u32)d.ps->nalu; k++) if (d.ps->alus[k].op3 && d.ps->alus[k].inst == 0x10 && d.ps->alus[k].s[1].sel >= 256) { a = &d.ps->alus[k]; break; }
 		if (a) for (k = 0; k < 4; k++) { d.c1[k] = uf(st.psc[(a->s[1].sel - 256) * 4 + k]); d.c0[k] = uf(st.psc[(a->s[2].sel - 256) * 4 + k]); }
 	}
+	for (k = 0; k < (u32)d.ps->nfe; k++) {
+		const struct fetch *f = &d.ps->fe[k];
+		u32 r = f->res & 15, t = st.tex[r];
+		if (f->inst < 0x10 || f->inst > 0x1F || d.tx[r] || !t) continue;
+		if (is_rt(*(u32 *)(t + 0x24)) && !rt_latest(*(u32 *)(t + 0x24))) continue;   /* a target never drawn: white */
+		d.tx[r] = tex_get(t);
+		if (st.samp[r]) d.twrap[r] = (*(u32 *)st.samp[r] & 7) == 0;
+	}
+	for (k = 0; k < 256 * 4; k++) psC[k] = uf(st.psc[k]);
 	d.blend = (st.colorctl[1] & 1) != 0;
 	d.bsrc = (int)st.blend[1]; d.bdst = (int)st.blend[2]; d.sep = (int)st.blend[4]; d.asrc = (int)st.blend[5]; d.adst = (int)st.blend[6];
 	d.ztest = (int)st.depth[0]; d.zwrite = (int)st.depth[1]; d.zfunc = (int)st.depth[2];
@@ -1227,7 +1272,7 @@ static void render_present(void)
 			logf_("render: drawn", 0, 0, rdraws, 2); logf_("render: skipped", 0, 0, rskipped, 2);
 			logf_("render: targets", 0, 0, (u32)nrt, 2); logf_("render: drc", 0, 0, drc_img, 1);
 		}
-		if (n == 59) {                                    /* harness: dump the offscreen targets once */
+		if (n == 59 || n == 5) {                          /* harness: dump the offscreen targets */
 			int k;
 			logf_("tri", 0, 0, st_tri, 2); logf_(" rej w<=0", 0, 0, st_w, 2); logf_(" rej area", 0, 0, st_area, 2); logf_(" rej cull", 0, 0, st_cull, 2);
 			logf_(" rej box", 0, 0, st_box, 2); logf_(" px covered", 0, 0, st_cov, 2); logf_(" px z-fail", 0, 0, st_z, 2); logf_(" px written", 0, 0, st_px, 2);
