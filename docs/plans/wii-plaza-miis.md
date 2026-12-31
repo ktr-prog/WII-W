@@ -87,3 +87,17 @@ children at construction: slot 0 (factory 0x805b0ac0 -> 0x805ab3f8) and slot 1, 
 the holder's other methods (0x805b5cec, 0x805b65ac, 0x805b5298, 0x805b63ac, 0x805b6560,
 0x805b665c) never run up to frame 1600. Next: find which of its vtable entries are its
 init/update and what gates them (likely "topic data ready").
+
+## Activation gate
+
+- Holder methods that run: 0x805b6d6c, 0x805b6a6c, 0x805b698c, 0x805b4948, 0x805b6c58 and the
+  per-frame calc 0x805b5710 (called from the diorama controller, 0x805aef2c).
+- The calc returns at once while 0x805a5c8c says "not started": that is `!(actor+0x2e4)`. The
+  flag (and the pointer at +0x2e0) is set by each lounge actor's start method (holder 0x805b63e0,
+  cube holder 0x805ae408, actor manager 0x805a627c); none of them is ever called, for any lounge
+  actor. The lounge as a whole is never started.
+- Harness `FORCEACT=1` makes 0x805a5c8c return "started": no crash, the holder's calc runs past
+  the gate, but frame 60 still has the same 29 draws (no Miis). The holder has nothing to place:
+  its list is filled elsewhere (topic data).
+- Next: find who calls the lounge actors' start method (the vtable slot of 0x805b63e0 /
+  0x805ae408) and what it waits for; then fill the holder's Mii list from RFL_DB.dat.

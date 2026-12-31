@@ -1718,6 +1718,11 @@ int rt_main(void)
 	if (!bigmem) dyntex_token();
 	scene3d_one();
 	if (!(sim && *(volatile u32 *)0x80003F28)) plaza_only();
+	if (sim && *(volatile u32 *)0x80003F30 && *(u32 *)0x805a5c8c == 0x880302e4) {   /* harness FORCEACT: lounge actors count as started */
+		*(u32 *)0x805a5c8c = 0x38600000; *(u32 *)0x805a5c90 = 0x4e800020;
+		flush_range(0x805a5c8c, 8); icache_range(0x805a5c8c, 8);
+		LOG("harness: lounge actors forced active");
+	}
 	if (!bigmem) tpool_cap();
 	if (!bigmem) msg_lang_only();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */
