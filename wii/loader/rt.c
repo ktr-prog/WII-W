@@ -1686,7 +1686,8 @@ int rt_main(void)
 		};
 		unsigned q, n = 0;
 		for (q = 0; q < sizeof fix / sizeof fix[0]; q++)
-			if (*(u32 *)fix[q][0] == fix[q][1]) { *(u32 *)fix[q][0] = fix[q][2]; n++; }
+			if (sim && *(volatile u32 *)0x80003F28 && (fix[q][0] == 0x805f99ec || fix[q][0] == 0x805fa2c0 || fix[q][0] == 0x80619e54 || fix[q][0] == 0x8061a81c)) continue;   /* harness KEEPGRID: app grid kept */
+			else if (*(u32 *)fix[q][0] == fix[q][1]) { *(u32 *)fix[q][0] = fix[q][2]; n++; }
 		logf_("stub library work memory patches:", 0, 0, n, 2);
 	}
 
@@ -1715,7 +1716,7 @@ int rt_main(void)
 	lyt_text_cap();
 	if (!bigmem) dyntex_token();
 	scene3d_one();
-	plaza_only();
+	if (!(sim && *(volatile u32 *)0x80003F28)) plaza_only();
 	if (!bigmem) tpool_cap();
 	if (!bigmem) msg_lang_only();
 	/* group heap creation call: bl 0x80848850 at 0x8044966c -> group_stub */

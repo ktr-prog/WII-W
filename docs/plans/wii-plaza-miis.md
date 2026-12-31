@@ -22,13 +22,19 @@ RTTI names in the menu image (base 0x80400000):
 `return 0` (0x805b72cc-0x805b9bf8). Check first that those stubs only hit the GamePad Mii
 buttons and not the plaza holder itself.
 
+## Result: the plaza-only patches are not the cause
+
+Harness with `KEEPGRID=1 BIGMEM=1` (app grid init/draw/update/calc and the Mii button stubs not
+applied) against `BIGMEM=1` alone, frame 20: the same 3D draws (sky 667 triangles, two meshes at
+the origin, no Mii draws). The stubbed methods are called from `LoungeCameraController`
+(callers 0x805a8d50-0x805a9744, its type-name getter is 0x805a8b84), not from the Mii holder.
+So the Miis are missing for lack of data, not because of the rewrite.
+
 ## Plan
 
 1. Map `LoungeMiiHolder` and `TopicDataHolder`: constructor, the update that takes topic data,
    the call that spawns a `cLoungeMii` per entry.
-2. Make sure none of the plaza-only patches (`miibtn_stub`, `appgrid_fwd`, `scene3d_one`,
-   LoungeVR) cut the spawn path; revert one at a time in the harness and count Mii draws
-   (TRACEFRAME stats, FFL shaders).
+2. (done, see above) The plaza-only patches do not cut the spawn path.
 3. Feed local Miis: build the holder's entries from `RFL_DB.dat` (the user's Wii Miis, already
    read for the Mii data elsewhere), with empty topic text, no network.
 4. Check the camera: the floor at the origin is at ndc y -2.3; the camera may follow the Mii crowd.

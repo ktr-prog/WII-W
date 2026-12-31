@@ -1267,6 +1267,7 @@ static void tri(struct drawctx *d, const struct vout *a, const struct vout *b, c
 	}
 }
 
+static u32 st_tri0, st_cov0, st_px0, st_w0, st_area0, st_cull0, st_box0, st_z0;
 static u32 rdraws, rskipped;
 static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 {
@@ -1274,6 +1275,7 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 	u32 *vsr, *psr, i, k, cbw, cbh;
 	u32 idx[4];
 	float *vp;
+	if (gx2_trace) { st_tri0 = st_tri; st_cov0 = st_cov; st_px0 = st_px; st_w0 = st_w; st_area0 = st_area; st_cull0 = st_cull; st_box0 = st_box; st_z0 = st_z; }
 	if (gx2_trace) {
 		char b[120], *p = fmt_str(b, "rdraw cb ");
 		p = fmt_hex(p, st.cb ? *(u32 *)(st.cb + 0x24) : 0, 8); p = fmt_str(p, " ");
@@ -1454,7 +1456,8 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 	}
 #undef IDX
 	if (gx2_trace) {
-		static u32 lt, lc, lp, lw, la, lcu, lb, lz;
+		static u32 lt, lc, lp, lw, la, lcu, lb, lz, first = 1;
+		if (first) { first = 0; lt = st_tri0; lc = st_cov0; lp = st_px0; lw = st_w0; la = st_area0; lcu = st_cull0; lb = st_box0; lz = st_z0; }
 		char b[160], *p = fmt_str(b, "  stats tri "); p = fmt_dec(p, (s32)(st_tri - lt)); p = fmt_str(p, " w "); p = fmt_dec(p, (s32)(st_w - lw));
 		p = fmt_str(p, " area "); p = fmt_dec(p, (s32)(st_area - la)); p = fmt_str(p, " cull "); p = fmt_dec(p, (s32)(st_cull - lcu)); p = fmt_str(p, " box "); p = fmt_dec(p, (s32)(st_box - lb));
 		p = fmt_str(p, " cov "); p = fmt_dec(p, (s32)(st_cov - lc)); p = fmt_str(p, " z "); p = fmt_dec(p, (s32)(st_z - lz)); p = fmt_str(p, " px "); p = fmt_dec(p, (s32)(st_px - lp));
