@@ -217,3 +217,9 @@ the topic holder belongs to the Olive (Miiverse) module around 0x8057xxxx, the s
 update (0x8056d924 -> 0x8057b558) crashes under KEEPOLV. Local Miis for the plaza therefore mean
 filling the Olive module's topic data without its network library: map 0x8057c5d4/0x8057c64c and
 the crash at 0x80482e94 (null object; MCP_TitleListByAppType is called just before).
+
+KEEPOLV crash: the Olive update 0x8057b52c calls a virtual getter on its object (+8, slot 0xc)
+and passes the result to 0x80482ee4 -> 0x80482e80, which reads +0x10 of it: the getter returns
+null (the Olive module's worker object was never set up because its library init is skipped or
+fails in the HLE). Next: find what that getter returns normally and where it is created (Olive
+init path), and whether a stub nn_olv init (success, no network) lets it be created.
