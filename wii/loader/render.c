@@ -274,6 +274,7 @@ struct vmstate {
 static u32 tex_sample(const struct tex *t, float u, float v, int wrap);
 
 static int vm_dbg;
+static float cube_out[4];
 static float bswapf(u32 le) { return uf(__builtin_bswap32(le)); }
 
 static float vm_src(struct vmstate *m, const struct alu *a, int k, const struct group *g, const struct cfent *e)
@@ -412,9 +413,26 @@ static void vm_run(struct vmstate *m, const struct shader *sh)
 						if (!a->op3 && (a->inst == 0x50 || a->inst == 0x51) && !a->trans) dot += vals[j][0] * vals[j][1];
 					}
 					pv[0] = m->PV[0]; pv[1] = m->PV[1]; pv[2] = m->PV[2]; pv[3] = m->PV[3]; ps = m->PS;
+					{	/* CUBE: the 4 slots together take (z,y) (z,x) (x,z) (y,z) of one vector */
+						float X = 0, Y = 0, Z = 0; int has = 0;
+						for (j = 0; j < n; j++) {
+							const struct alu *a = &sh->alus[g->first + j];
+							if (a->op3 || a->inst != 0x52 || a->trans) continue;
+							has = 1;
+							if (a->chan == 0) { Z = vals[j][0]; Y = vals[j][1]; }
+							else if (a->chan == 1) X = vals[j][1];
+						}
+						if (has) {
+							float ax = fabsf_(X), ay = fabsf_(Y), az = fabsf_(Z), ma, sc, tc, face;
+							if (az >= ax && az >= ay) { ma = Z; face = Z < 0 ? 5 : 4; sc = Z < 0 ? -X : X; tc = -Y; }
+							else if (ay >= ax) { ma = Y; face = Y < 0 ? 3 : 2; sc = X; tc = Y < 0 ? -Z : Z; }
+							else { ma = X; face = X < 0 ? 1 : 0; sc = X < 0 ? Z : -Z; tc = -Y; }
+							cube_out[0] = tc; cube_out[1] = sc; cube_out[2] = 2 * ma; cube_out[3] = face;
+						}
+					}
 					for (j = 0; j < n; j++) {
 						const struct alu *a = &sh->alus[g->first + j];
-						float r = vm_op(m, a, vals[j], dot, &pred);
+						float r = (!a->op3 && a->inst == 0x52 && !a->trans) ? cube_out[a->chan & 3] : vm_op(m, a, vals[j], dot, &pred);
 						if (a->omod == 1) r *= 2; else if (a->omod == 2) r *= 4; else if (a->omod == 3) r *= 0.5f;
 						if (a->clamp) r = r < 0 ? 0 : (r > 1 ? 1 : (r == r ? r : 0));
 						res[j] = r;
@@ -1256,6 +1274,21 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 			pairs[np][0] = a0; pairs[np][1] = b0; np++;
 			{ char b[64], *q = fmt_str(b, "PAIR "); q = fmt_hex(q, hv, 8); q = fmt_str(q, " "); fmt_hex(q, hp, 8); LOG(b); }
 		}
+	}
+	if (sim && gx2_trace && st.vs && st.ps) {                            /* harness: a traced draw's shaders and uniforms */
+		static u32 nd; char nm[48], *q; int j;
+		u32 vp = ((u32 *)st.vs)[53], vz = ((u32 *)st.vs)[52], pp = ((u32 *)st.ps)[42], pz = ((u32 *)st.ps)[41];
+#define DN(sfx) (q = fmt_str(nm, "draw/d"), q = fmt_dec(q, (s32)nd), fmt_str(q, sfx), nm)
+		sim_dump(DN("_vs.code"), vp, vz); sim_dump(DN("_ps.code"), pp, pz);
+		sim_dump(DN("_vs.struct"), st.vs, 0x134); sim_dump(DN("_ps.struct"), st.ps, 0xE8);
+		sim_dump(DN("_vsc.bin"), (u32)st.vsc, 256 * 16); sim_dump(DN("_psc.bin"), (u32)st.psc, 256 * 16);
+		for (j = 0; j < 16; j++) {
+			if (st.vub[j]) { q = fmt_str(nm, "draw/d"); q = fmt_dec(q, (s32)nd); q = fmt_str(q, "_vub"); q = fmt_dec(q, j); fmt_str(q, ".bin"); sim_dump(nm, st.vub[j], st.vubsz[j]); }
+			if (st.pub[j]) { q = fmt_str(nm, "draw/d"); q = fmt_dec(q, (s32)nd); q = fmt_str(q, "_pub"); q = fmt_dec(q, j); fmt_str(q, ".bin"); sim_dump(nm, st.pub[j], st.pubsz[j]); }
+		}
+#undef DN
+		{ char b[48], *z = fmt_str(b, "  dump d"); fmt_dec(z, (s32)nd); LOG(b); }
+		nd++;
 	}
 	if (sim && *(volatile u32 *)0x80003F14) return;                      /* harness: rendering off */
 	if (!st.vs || !st.ps || !target_select(st.cb)) { rskipped++; if (gx2_trace) LOG(!st.vs || !st.ps ? "  -> no shader" : "  -> no target"); return; }
