@@ -231,3 +231,10 @@ No nn_olv function is called at all in the harness. Next: rather than run Olive,
 entry list (fields after +0x14; its constructor 0x8057afb0 allocates 0x48 bytes and names itself
 via 0x80482b80 with the string at 0x80aa122c) and the reader that hands entries to the plaza;
 fill that list from RFL_DB.dat and keep the Olive update off.
+
+Topic holder methods (vtables 0x80aa12a0/0x80aa12c0: 0x8057c5cc, 0x8057b070, 0x8057c4cc,
+0x8057afa8, 0x8057cd3c, 0x8057cd64, 0x8057cd68, 0x8057cd7c, 0x8057cdd0, 0x8057cd94): none runs
+in the harness (Olive update off). Nothing in the plaza polls the holder; entries must be pushed
+to the plaza by the Olive path when topics arrive. Next: find that push (the code after a
+successful topic download that hands entries to the lounge, e.g. callers into 0x805a0000-0x805c0000
+from 0x8057xxxx) and call it with local entries built from RFL_DB.dat.
