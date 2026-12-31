@@ -59,3 +59,9 @@ vtable at 0x80aa50d8 (entries are pairs of function and this-offset): 0x805b6984
 after it (0x805b7b18, 0x805b8a9c; same range as `miibtn_stub[]`) and into 0x805b13c0,
 0x805af974, 0x8058eb38/4c/0c and 0x80577b58/98. Candidates for "one Mii per entry": the
 callers of 0x805b7b18 and 0x805b8a9c.
+
+Harness (NORENDER, breakpoints, up to frame 1500): none of 0x805b5298, 0x805b63ac, 0x805b6560,
+0x805b665c, 0x805b5cec, 0x805b65ac runs. The holder is apparently never updated, probably never
+created: find who creates it (the vtable is not loaded with a plain lis/addi pair; look for its
+allocation size and the callers of its methods through other objects) and whether that path
+depends on the Olive/BOSS updates that `rt.c` patches out (0x8056d924, 0x8056d92c).
