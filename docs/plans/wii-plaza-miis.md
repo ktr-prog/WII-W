@@ -79,3 +79,11 @@ library state the HLE does not provide. Next: find the holder's creator statical
 - None of the files left out of the SD package (`build/sd_removed`) is plaza-Mii related.
 - Next: find the lookup side of the 0x80443ed0 registry, break on it in the harness and see
   which keys the plaza asks for; check whether 0xb9ca6b8b is ever requested.
+
+Correction (the harness counted BPONCE over all breakpoints; it now counts per address): the
+holder IS created. `LoungeDioramaController` (constructor 0x805ae570, 0x310 bytes) registers two
+children at construction: slot 0 (factory 0x805b0ac0 -> 0x805ab3f8) and slot 1, the
+`LoungeMiiHolder` (factory 0x805b0ac8 -> constructor 0x805b42fc, reached from 0x805ae65c). But
+the holder's other methods (0x805b5cec, 0x805b65ac, 0x805b5298, 0x805b63ac, 0x805b6560,
+0x805b665c) never run up to frame 1600. Next: find which of its vtable entries are its
+init/update and what gates them (likely "topic data ready").

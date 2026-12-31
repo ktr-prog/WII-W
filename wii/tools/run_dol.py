@@ -129,7 +129,8 @@ from unicorn import UC_HOOK_CODE
 for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
     def _bp(u, a, s, d):
         n = globals().get("_bpn", 0) + 1; globals()["_bpn"] = n
-        if os.environ.get("BPONCE") and n > int(os.environ["BPONCE"]): return
+        per = globals().setdefault("_bpper", {}); per[a] = per.get(a, 0) + 1
+        if os.environ.get("BPONCE") and per[a] > int(os.environ["BPONCE"]): return   # BPONCE: hits shown per address
         if os.environ.get("BPSAVE") and n == int(os.environ.get("BPSAVEAT", "1")):
             ad, ln = [int(x, 16) for x in os.environ["BPSAVE"].split(",")]
             open("/tmp/bpmem.bin", "wb").write(bytes(u.mem_read(ad, ln)))
