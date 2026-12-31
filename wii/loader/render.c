@@ -1396,6 +1396,13 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 		int dz = 0;
 		for (k = 0; k < 16; k++) if (st.tex[k] && is_depth(*(u32 *)(st.tex[k] + 0x24))) dz = 1;
 		if (dz && (st.colorctl[1] & 1)) { rskipped++; if (gx2_trace) LOG("  -> skipped: depth effect"); return; }
+		for (k = 0; k < (u32)d.ps->nfe; k++) {                                 /* reads its own target: feedback pass */
+			u32 t = st.tex[d.ps->fe[k].res & 15];
+			if (d.ps->fe[k].inst < 0x10 || d.ps->fe[k].inst > 0x1F || !t) continue;
+			if (*(u32 *)(t + 0x24) == *(u32 *)(st.cb + 0x24) && *(u32 *)(t + 4) == *(u32 *)(st.cb + 4) && *(u32 *)(t + 8) == *(u32 *)(st.cb + 8)) {
+				rskipped++; if (gx2_trace) LOG("  -> skipped: samples its own target"); return;
+			}
+		}
 	}
 	for (k = 0; k < 256 * 4; k++) psC[k] = uf(st.psc[k]);
 	frag_dbg = gx2_trace; vert_dbg = gx2_trace ? 3 : 0;
