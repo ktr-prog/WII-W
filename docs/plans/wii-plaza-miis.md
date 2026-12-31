@@ -134,3 +134,14 @@ launcher), 0x805a8ec0 runs, the diorama starts its children, and the lounge acto
 run (cube holder 0x805ae408, Mii holder 0x805b63e0). No crash up to frame 1560. Frame 60 still
 has the same 29 draws: the started lounge has nothing new to draw yet (no Miis in the holder).
 Next: the holder's Mii list (fields around +0x38c/+0x390 read by its calc 0x805b5710).
+
+## Plaza unpaused
+
+The Mii holder's calc stopped at the global byte 0x80b65709, which the diorama (0x805aee8c) sets
+every frame while 0x8061f508 says "paused": the byte at +0x20 of the launcher's scene object,
+written each frame by 0x80643da0 from 0x80643810. That function returns "paused" while the
+launcher's state machine is in one of its own states, which it never leaves without the launcher.
+`plaza_start()` now makes 0x80643810 return 0. Result: 37 draws and 4 clears per frame instead of
+29/3 (more 480x270 passes and depth effects run; no crash to frame 1500), but the TV pass
+(802CF700) now writes black: probably a fade-in that never advances. Next: look at the TV pass's
+constants (TRACEFRAME dumps draw/dN_psc.bin) and find the fade value and who drives it.

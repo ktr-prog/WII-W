@@ -1188,6 +1188,12 @@ static void plaza_start(void)
 	*(u32 *)cap = 0x48000000 | (((u32)plaza_cap - cap) & 0x03FFFFFC);
 	*(u32 *)tick = 0x48000001 | (((u32)plaza_tick - tick) & 0x03FFFFFC);
 	flush_range(cap, 4); icache_range(cap, 4); flush_range(tick, 4); icache_range(tick, 4);
+	/* the launcher marks the plaza paused (+0x20 of its scene object, read by 0x8061f508) while
+	   its state machine is in one of its own states; without the launcher it never leaves them */
+	if (*(u32 *)0x80643810 == 0x7c0802a6) {
+		*(u32 *)0x80643810 = 0x38600000; *(u32 *)0x80643814 = 0x4e800020;      /* li r3, 0; blr: not paused */
+		flush_range(0x80643810, 8); icache_range(0x80643810, 8);
+	} else LOG("!! plaza pause pattern not found");
 	LOG("plaza start: camera controller started from the frame loop");
 }
 static void dyntex_token(void)
