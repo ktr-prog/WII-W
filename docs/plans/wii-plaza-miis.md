@@ -116,3 +116,14 @@ Chain (all addresses in men.rpx as loaded at 0x80400000):
   0x80644ce4, 0x80644e88, 0x80644f50, 0x80645144, 0x8064557c runs in the harness: the owner of
   this state machine is never stepped. Next: find that owner (who stores the table / calls the
   state machine update) and why it does not run (the plaza-only patches or the account flow).
+
+## Plaza start thunk (in progress)
+
+`rt.c plaza_start()`: the camera controller constructor (0x805a6380, end 0x805a6850) leaves its
+object in `plaza_state[0]`; a thunk in the per-frame slot 0x8061a81c calls 0x805a8ec0 once the
+controller's +0x20 (diorama controller) is set. Harness: the controller exists (0x928ae2dc) but
+its +0x20 stays 0, so nothing is called yet (calling at once crashed in 0x805aef58 on the null
+diorama). The launcher's state machine must also hand the camera controller its diorama (and
++0x1c, the Mii button container). Next: capture the diorama controller (constructor 0x805ae570,
+object in r29) the same way, set camera+0x20 (and +0x1c to the plaza_only dummy) before the call,
+and test with breakpoints on the lounge actors' start (0x805b63e0, 0x805ae408).

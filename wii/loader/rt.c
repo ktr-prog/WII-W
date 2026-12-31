@@ -1122,6 +1122,56 @@ static void scene3d_one(void)
 	*(u32 *)e = 0x48000000 | (((u32)scene3d_thunk - e) & 0x03FFFFFC);
 	flush_range(e, 4); icache_range(e, 4);
 }
+
+/* Plaza start: on the Wii U the launcher's state machine (state 0x80645144) starts the plaza's
+   camera controller (0x805a8ec0), which starts the diorama and its lounge actors (Mii holder,
+   cubes). That state machine belongs to the GamePad launcher, which the plaza-only build does
+   not run, so the lounge was never started. The camera controller's constructor (0x805a6380)
+   now leaves its object here, and the frame loop (where the app grid calc was, 0x8061a81c)
+   starts it once its diorama (+0x20) exists. */
+static u32 plaza_state[8] __attribute__((aligned(32)));     /* camera controller, frame count */
+static u32 plaza_cap[8] __attribute__((aligned(32)));
+static u32 plaza_tick[24] __attribute__((aligned(32)));
+static u32 ha16(u32 a) { return ((a >> 16) + ((a & 0x8000) ? 1 : 0)) & 0xFFFF; }
+static void plaza_start(void)
+{
+	u32 st = (u32)plaza_state, i = 0;
+	u32 cap = 0x805a6850, tick = 0x8061a81c, cam_start = 0x805a8ec0;
+	if (*(u32 *)cap != 0x7fc3f378 || (*(u32 *)tick != 0x60000000 && *(u32 *)tick != 0x4e800421) || *(u32 *)cam_start != 0x7c0802a6) { LOG("!! plaza start patterns not found"); return; }
+	plaza_cap[0] = 0x3d600000 | ha16(st);                         /* lis r11, st@ha */
+	plaza_cap[1] = 0x93cb0000 | (st & 0xFFFF);                    /* stw r30, st@l(r11) */
+	plaza_cap[2] = 0x7fc3f378;                                    /* mr r3, r30 */
+	plaza_cap[3] = 0x48000000 | ((cap + 4 - (u32)&plaza_cap[3]) & 0x03FFFFFC);
+	plaza_tick[i++] = 0x7c0802a6;                                 /* mflr r0 */
+	plaza_tick[i++] = 0x9421fff0;                                 /* stwu r1, -16(r1) */
+	plaza_tick[i++] = 0x90010014;                                 /* stw r0, 20(r1) */
+	plaza_tick[i++] = 0x3d600000 | ha16(st);                      /* lis r11, st@ha */
+	plaza_tick[i++] = 0x806b0000 | (st & 0xFFFF);                 /* lwz r3, st@l(r11)   camera controller */
+	plaza_tick[i++] = 0x2c030000;                                 /* cmpwi r3, 0 */
+	plaza_tick[i++] = 0x41820030;                                 /* beq done */
+	plaza_tick[i++] = 0x818b0000 | ((st + 4) & 0xFFFF);           /* lwz r12, started */
+	plaza_tick[i++] = 0x2c0c0000;                                 /* cmpwi r12, 0 */
+	plaza_tick[i++] = 0x40820024;                                 /* bne done */
+	plaza_tick[i++] = 0x81830020;                                 /* lwz r12, 0x20(r3)   its diorama */
+	plaza_tick[i++] = 0x2c0c0000;                                 /* cmpwi r12, 0 */
+	plaza_tick[i++] = 0x41820018;                                 /* beq done: not built yet */
+	plaza_tick[i++] = 0x39800001;                                 /* li r12, 1 */
+	plaza_tick[i++] = 0x918b0000 | ((st + 4) & 0xFFFF);           /* stw r12, started */
+	plaza_tick[i] = 0x48000001 | ((cam_start - (u32)&plaza_tick[i]) & 0x03FFFFFC); i++;   /* bl camera controller start */
+	plaza_tick[i++] = 0x60000000;                                 /* nop */
+	plaza_tick[i++] = 0x60000000;                                 /* nop */
+	plaza_tick[i++] = 0x80010014;                                 /* done: lwz r0, 20(r1) */
+	plaza_tick[i++] = 0x7c0803a6;                                 /* mtlr r0 */
+	plaza_tick[i++] = 0x38210010;                                 /* addi r1, r1, 16 */
+	plaza_tick[i++] = 0x4e800020;                                 /* blr */
+	flush_range((u32)plaza_state, sizeof plaza_state);
+	flush_range((u32)plaza_cap, sizeof plaza_cap); icache_range((u32)plaza_cap, sizeof plaza_cap);
+	flush_range((u32)plaza_tick, sizeof plaza_tick); icache_range((u32)plaza_tick, sizeof plaza_tick);
+	*(u32 *)cap = 0x48000000 | (((u32)plaza_cap - cap) & 0x03FFFFFC);
+	*(u32 *)tick = 0x48000001 | (((u32)plaza_tick - tick) & 0x03FFFFFC);
+	flush_range(cap, 4); icache_range(cap, 4); flush_range(tick, 4); icache_range(tick, 4);
+	LOG("plaza start: camera controller started from the frame loop");
+}
 static void dyntex_token(void)
 {
 	u32 e = 0x809bf754;
@@ -1717,6 +1767,7 @@ int rt_main(void)
 	lyt_text_cap();
 	if (!bigmem) dyntex_token();
 	scene3d_one();
+	if (!(sim && *(volatile u32 *)0x80003F34)) plaza_start();   /* harness NOPLAZASTART: off */
 	if (!(sim && *(volatile u32 *)0x80003F28)) plaza_only();
 	if (sim && *(volatile u32 *)0x80003F30 && *(u32 *)0x805a5c8c == 0x880302e4) {   /* harness FORCEACT: lounge actors count as started */
 		*(u32 *)0x805a5c8c = 0x38600000; *(u32 *)0x805a5c90 = 0x4e800020;
