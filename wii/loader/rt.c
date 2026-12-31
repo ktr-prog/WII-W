@@ -1127,38 +1127,54 @@ static void scene3d_one(void)
    camera controller (0x805a8ec0), which starts the diorama and its lounge actors (Mii holder,
    cubes). That state machine belongs to the GamePad launcher, which the plaza-only build does
    not run, so the lounge was never started. The camera controller's constructor (0x805a6380)
-   now leaves its object here, and the frame loop (where the app grid calc was, 0x8061a81c)
-   starts it once its diorama (+0x20) exists. */
-static u32 plaza_state[8] __attribute__((aligned(32)));     /* camera controller, frame count */
+   and the diorama controller's (0x805ae570) leave their objects here; the frame loop (where
+   the app grid calc was, 0x8061a81c) then links the camera to its diorama (+0x20) and to an
+   empty Mii button container (+0x1c), as the launcher did, and starts it once. */
+static u32 plaza_state[8] __attribute__((aligned(32)));     /* camera controller, started, diorama controller */
 static u32 plaza_cap[8] __attribute__((aligned(32)));
-static u32 plaza_tick[24] __attribute__((aligned(32)));
+static u32 plaza_tick[40] __attribute__((aligned(32)));
+static u32 plaza_dcap[8] __attribute__((aligned(32)));
+static u32 plaza_btn[16] __attribute__((aligned(32)));      /* empty Mii button container (its methods are stubs) */
 static u32 ha16(u32 a) { return ((a >> 16) + ((a & 0x8000) ? 1 : 0)) & 0xFFFF; }
 static void plaza_start(void)
 {
 	u32 st = (u32)plaza_state, i = 0;
-	u32 cap = 0x805a6850, tick = 0x8061a81c, cam_start = 0x805a8ec0;
-	if (*(u32 *)cap != 0x7fc3f378 || (*(u32 *)tick != 0x60000000 && *(u32 *)tick != 0x4e800421) || *(u32 *)cam_start != 0x7c0802a6) { LOG("!! plaza start patterns not found"); return; }
+	u32 cap = 0x805a6850, dcap = 0x805ae884, tick = 0x8061a81c, cam_start = 0x805a8ec0;
+	if (*(u32 *)cap != 0x7fc3f378 || (*(u32 *)tick != 0x60000000 && *(u32 *)tick != 0x4e800421) || *(u32 *)cam_start != 0x7c0802a6 || *(u32 *)dcap != 0x7fa3eb78) { LOG("!! plaza start patterns not found"); return; }
 	plaza_cap[0] = 0x3d600000 | ha16(st);                         /* lis r11, st@ha */
 	plaza_cap[1] = 0x93cb0000 | (st & 0xFFFF);                    /* stw r30, st@l(r11) */
 	plaza_cap[2] = 0x7fc3f378;                                    /* mr r3, r30 */
 	plaza_cap[3] = 0x48000000 | ((cap + 4 - (u32)&plaza_cap[3]) & 0x03FFFFFC);
+	plaza_dcap[0] = 0x3d600000 | ha16(st);                        /* lis r11, st@ha */
+	plaza_dcap[1] = 0x93ab0000 | ((st + 8) & 0xFFFF);             /* stw r29, diorama */
+	plaza_dcap[2] = 0x7fa3eb78;                                   /* mr r3, r29 */
+	plaza_dcap[3] = 0x48000000 | ((dcap + 4 - (u32)&plaza_dcap[3]) & 0x03FFFFFC);
 	plaza_tick[i++] = 0x7c0802a6;                                 /* mflr r0 */
 	plaza_tick[i++] = 0x9421fff0;                                 /* stwu r1, -16(r1) */
 	plaza_tick[i++] = 0x90010014;                                 /* stw r0, 20(r1) */
 	plaza_tick[i++] = 0x3d600000 | ha16(st);                      /* lis r11, st@ha */
-	plaza_tick[i++] = 0x806b0000 | (st & 0xFFFF);                 /* lwz r3, st@l(r11)   camera controller */
+	plaza_tick[i++] = 0x806b0000 | (st & 0xFFFF);                 /* lwz r3, camera controller */
 	plaza_tick[i++] = 0x2c030000;                                 /* cmpwi r3, 0 */
-	plaza_tick[i++] = 0x41820030;                                 /* beq done */
+	plaza_tick[i++] = 0x41820054;                                 /* beq done */
 	plaza_tick[i++] = 0x818b0000 | ((st + 4) & 0xFFFF);           /* lwz r12, started */
 	plaza_tick[i++] = 0x2c0c0000;                                 /* cmpwi r12, 0 */
-	plaza_tick[i++] = 0x40820024;                                 /* bne done */
-	plaza_tick[i++] = 0x81830020;                                 /* lwz r12, 0x20(r3)   its diorama */
+	plaza_tick[i++] = 0x40820048;                                 /* bne done */
+	plaza_tick[i++] = 0x818b0000 | ((st + 8) & 0xFFFF);           /* lwz r12, diorama controller */
 	plaza_tick[i++] = 0x2c0c0000;                                 /* cmpwi r12, 0 */
-	plaza_tick[i++] = 0x41820018;                                 /* beq done: not built yet */
+	plaza_tick[i++] = 0x4182003c;                                 /* beq done */
+	plaza_tick[i++] = 0x80030020;                                 /* lwz r0, 0x20(r3) */
+	plaza_tick[i++] = 0x2c000000;                                 /* cmpwi r0, 0 */
+	plaza_tick[i++] = 0x40820008;                                 /* bne +8 */
+	plaza_tick[i++] = 0x91830020;                                 /* stw r12, 0x20(r3): the camera's diorama */
+	plaza_tick[i++] = 0x60000000;                                 /* nop  (+0x1c is never set without the */
+	plaza_tick[i++] = 0x60000000;                                 /* nop   launcher: always our empty one) */
+	plaza_tick[i++] = 0x60000000;                                 /* nop */
+	plaza_tick[i++] = 0x3d800000 | ha16((u32)plaza_btn);          /* lis r12, btn@ha */
+	plaza_tick[i++] = 0x398c0000 | ((u32)plaza_btn & 0xFFFF);     /* addi r12, r12, btn@l */
+	plaza_tick[i++] = 0x9183001c;                                 /* stw r12, 0x1c(r3): Mii buttons (none) */
 	plaza_tick[i++] = 0x39800001;                                 /* li r12, 1 */
 	plaza_tick[i++] = 0x918b0000 | ((st + 4) & 0xFFFF);           /* stw r12, started */
 	plaza_tick[i] = 0x48000001 | ((cam_start - (u32)&plaza_tick[i]) & 0x03FFFFFC); i++;   /* bl camera controller start */
-	plaza_tick[i++] = 0x60000000;                                 /* nop */
 	plaza_tick[i++] = 0x60000000;                                 /* nop */
 	plaza_tick[i++] = 0x80010014;                                 /* done: lwz r0, 20(r1) */
 	plaza_tick[i++] = 0x7c0803a6;                                 /* mtlr r0 */
@@ -1167,6 +1183,8 @@ static void plaza_start(void)
 	flush_range((u32)plaza_state, sizeof plaza_state);
 	flush_range((u32)plaza_cap, sizeof plaza_cap); icache_range((u32)plaza_cap, sizeof plaza_cap);
 	flush_range((u32)plaza_tick, sizeof plaza_tick); icache_range((u32)plaza_tick, sizeof plaza_tick);
+	flush_range((u32)plaza_dcap, sizeof plaza_dcap); icache_range((u32)plaza_dcap, sizeof plaza_dcap);
+	*(u32 *)dcap = 0x48000000 | (((u32)plaza_dcap - dcap) & 0x03FFFFFC); flush_range(dcap, 4); icache_range(dcap, 4);
 	*(u32 *)cap = 0x48000000 | (((u32)plaza_cap - cap) & 0x03FFFFFC);
 	*(u32 *)tick = 0x48000001 | (((u32)plaza_tick - tick) & 0x03FFFFFC);
 	flush_range(cap, 4); icache_range(cap, 4); flush_range(tick, 4); icache_range(tick, 4);

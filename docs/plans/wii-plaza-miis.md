@@ -127,3 +127,10 @@ diorama). The launcher's state machine must also hand the camera controller its 
 +0x1c, the Mii button container). Next: capture the diorama controller (constructor 0x805ae570,
 object in r29) the same way, set camera+0x20 (and +0x1c to the plaza_only dummy) before the call,
 and test with breakpoints on the lounge actors' start (0x805b63e0, 0x805ae408).
+
+Result: with the diorama captured (constructor end 0x805ae884) and the camera linked to it
+(+0x20) and to an empty Mii button container (+0x1c, always: the field is never set without the
+launcher), 0x805a8ec0 runs, the diorama starts its children, and the lounge actors' start methods
+run (cube holder 0x805ae408, Mii holder 0x805b63e0). No crash up to frame 1560. Frame 60 still
+has the same 29 draws: the started lounge has nothing new to draw yet (no Miis in the holder).
+Next: the holder's Mii list (fields around +0x38c/+0x390 read by its calc 0x805b5710).
