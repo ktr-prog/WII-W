@@ -246,3 +246,15 @@ The holder keeps Mii counts at +0x314/+0x318 (inc/dec helpers 0x805b66d8..0x805b
 around 0x80583000-0x8058c000 is therefore probably the plaza Mii actor (cLoungeMii) and its
 manager. Next: find that class's name getter/vtable and its creator, and what it creates Miis
 from (where the 0x5C/0x60 Mii data comes in).
+
+Correction: the only type-name getter in 0x80580000-0x8058e000 is `LoungeCube` (0x805806f8 ->
+0x80aa17c0): the code calling the holder's counters is the cube class, not a Mii actor. The plaza
+Mii actor (cLoungeMii, name at 0x80aa1c3b) is still to be found; search for that name's users and
+for FFL model creation calls in the lounge code.
+
+## Where this stands (end of 2026-12-31)
+
+Done: plaza started without the launcher, unpaused, TV picture right (background), account Mii
+and Mii database from RFL_DB.dat. Open: the plaza's Miis come from Miiverse topics pushed in by
+the Olive module; no local path found yet. Candidates to follow: the cLoungeMii users, the cube
+class (0x8058xxxx) and how it is told about Miis, and the Olive code that pushes topic entries.
