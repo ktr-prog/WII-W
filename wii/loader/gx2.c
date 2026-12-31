@@ -346,8 +346,10 @@ static struct {
 	u32 polyctl[8];
 } st;
 H(GX2SetFetchShader) { UNUSED; st.fs = a[0]; return 0; }
-H(GX2SetVertexShader) { UNUSED; st.vs = a[0]; return 0; }
-H(GX2SetPixelShader) { UNUSED; st.ps = a[0]; return 0; }
+/* shaders too are latched at bind time (agl refills its shader structs for the next pass) */
+static u32 vs_snap[0x140 / 4] __attribute__((aligned(32))), ps_snap[0xF0 / 4] __attribute__((aligned(32)));
+H(GX2SetVertexShader) { UNUSED; if (a[0]) { mcpy(vs_snap, (void *)a[0], 0x134); st.vs = (u32)vs_snap; } else st.vs = 0; return 0; }
+H(GX2SetPixelShader) { UNUSED; if (a[0]) { mcpy(ps_snap, (void *)a[0], 0xE8); st.ps = (u32)ps_snap; } else st.ps = 0; return 0; }
 H(GX2SetVertexUniformReg) { UNUSED; if (a[0] + a[1] <= 1024 && a[2]) mcpy(&st.vsc[a[0]], (void *)a[2], a[1] * 4); return 0; }
 H(GX2SetPixelUniformReg) { UNUSED; if (a[0] + a[1] <= 1024 && a[2]) mcpy(&st.psc[a[0]], (void *)a[2], a[1] * 4); return 0; }
 H(GX2SetVertexUniformBlock) { UNUSED; if (a[0] < 16) { st.vub[a[0]] = a[2]; st.vubsz[a[0]] = a[1]; } return 0; }

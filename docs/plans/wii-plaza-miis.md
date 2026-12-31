@@ -145,3 +145,11 @@ launcher's state machine is in one of its own states, which it never leaves with
 29/3 (more 480x270 passes and depth effects run; no crash to frame 1500), but the TV pass
 (802CF700) now writes black: probably a fade-in that never advances. Next: look at the TV pass's
 constants (TRACEFRAME dumps draw/dN_psc.bin) and find the fade value and who drives it.
+
+Black TV picture, findings so far: the scene target 802B2500 is right (lilac-grey) and 802B0300
+(luma) too; only the TV pass (802CF700) writes 0. Its GX2PixelShader struct says the program is
+0x20 bytes (just the CF words), although its CF jumps to ALU clauses at 32 and 50 (x8 bytes).
+Fixed on the way, without changing the black: shader structs are latched at bind time like the
+colour buffer and textures, and the decoded-shader cache is keyed on program contents as well as
+its address. Next: dump 0x600 bytes of that program (draw dump now does) and check what the size
+field means for this shader; then log the VM registers per ALU clause for one pixel.

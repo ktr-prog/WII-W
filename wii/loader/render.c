@@ -107,7 +107,7 @@ struct cfent {
 struct group { u16 first, n; u32 lit[4]; };
 struct fetch { u8 inst, res, src, dst, samp, dsel[4], ssel[4]; };
 struct shader {
-	u32 key;
+	u32 key, sig;
 	int ncf;
 	struct cfent cf[64];
 	struct alu *alus; int nalu;
@@ -143,12 +143,14 @@ static struct shader *shader_get(u32 data, u32 size)
 	static struct alu alu_pool[24000];
 	static struct group grp_pool[8000];
 	static int alu_used, grp_used;
-	for (k = 0; k < nsh; k++) if (shcache[k]->key == data) return shcache[k];
+	u32 sig = size, j;                                            /* agl reuses program memory: key on contents too */
+	for (j = 0; j < size / 4 && j < 64; j++) sig = (sig ^ w[j]) * 0x01000193;
+	for (k = 0; k < nsh; k++) if (shcache[k]->key == data && shcache[k]->sig == sig) return shcache[k];
 	if (!data || !size || nsh >= MAXSH) return 0;
 	sh = (struct shader *)exph_alloc(heap_rt, sizeof *sh, 32);
 	if (!sh) return 0;
 	mset(sh, 0, sizeof *sh);
-	sh->key = data;
+	sh->key = data; sh->sig = sig;
 	sh->alus = &alu_pool[alu_used];
 	sh->groups = &grp_pool[grp_used];
 #define LE(x) __builtin_bswap32(x)
@@ -1320,7 +1322,7 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 		static u32 nd; char nm[48], *q; int j;
 		u32 vp = ((u32 *)st.vs)[53], vz = ((u32 *)st.vs)[52], pp = ((u32 *)st.ps)[42], pz = ((u32 *)st.ps)[41];
 #define DN(sfx) (q = fmt_str(nm, "draw/d"), q = fmt_dec(q, (s32)nd), fmt_str(q, sfx), nm)
-		sim_dump(DN("_vs.code"), vp, vz); sim_dump(DN("_ps.code"), pp, pz);
+		sim_dump(DN("_vs.code"), vp, vz); sim_dump(DN("_ps.code"), pp, pz < 0x600 ? 0x600 : pz);
 		sim_dump(DN("_vs.struct"), st.vs, 0x134); sim_dump(DN("_ps.struct"), st.ps, 0xE8);
 		sim_dump(DN("_vsc.bin"), (u32)st.vsc, 256 * 16); sim_dump(DN("_psc.bin"), (u32)st.psc, 256 * 16);
 		for (j = 0; j < 16; j++) {
