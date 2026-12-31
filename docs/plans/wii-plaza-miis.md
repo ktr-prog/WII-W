@@ -1,0 +1,34 @@
+# Plaza Miis on the Wii port
+
+## Finding
+
+The plaza's 3D picture has no Mii draws: the sky (environment cube) and two small meshes at the
+origin are all that reach the scene target. On the Wii U the Miis of the plaza (WaraWara Plaza)
+come from Miiverse topics fetched in the background (Olive / BOSS). Both updates are patched out
+(`rt.c`: 0x8056d924 Olive update, 0x8056d92c BOSS update), so the plaza has no Miis to place.
+
+## Code found so far
+
+RTTI names in the menu image (base 0x80400000):
+
+| Name | String | Type-name getter |
+|------|--------|------------------|
+| `LoungeMiiHolder` | 0x80aa4f84, 0x80aa4ffc | 0x805b6cb0 (returns 0x80aa4f84) |
+| `TopicDataHolder` | 0x80aa121c | |
+| `cLoungeMii` | 0x80aa1c3b | |
+| `OtherTopic` / `OtherTopicOfficial` | 0x80aa9e7c | |
+
+`LoungeMiiHolder` sits at 0x805b5xxx-0x805b6xxx, next to the methods `miibtn_stub[]` turns into
+`return 0` (0x805b72cc-0x805b9bf8). Check first that those stubs only hit the GamePad Mii
+buttons and not the plaza holder itself.
+
+## Plan
+
+1. Map `LoungeMiiHolder` and `TopicDataHolder`: constructor, the update that takes topic data,
+   the call that spawns a `cLoungeMii` per entry.
+2. Make sure none of the plaza-only patches (`miibtn_stub`, `appgrid_fwd`, `scene3d_one`,
+   LoungeVR) cut the spawn path; revert one at a time in the harness and count Mii draws
+   (TRACEFRAME stats, FFL shaders).
+3. Feed local Miis: build the holder's entries from `RFL_DB.dat` (the user's Wii Miis, already
+   read for the Mii data elsewhere), with empty topic text, no network.
+4. Check the camera: the floor at the origin is at ndc y -2.3; the camera may follow the Mii crowd.
