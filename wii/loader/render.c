@@ -21,7 +21,6 @@ static u32 *cfb; static u16 *czb; static s32 cw = FBW, ch = FBH;
 struct rtbuf { u32 img, ow, oh, w, h, seq; u32 *px; u16 *z; };
 static struct rtbuf *rt_latest(u32 img);
 static struct rtbuf *rt_latest_other(u32 img);
-static u32 *rfb_src;
 static struct rtbuf *rt_find(u32 img, u32 ow, u32 oh);
 
 /* ---------------------------------------------------------------- small float math */
@@ -498,11 +497,12 @@ static struct tex texc[MAXTEX];
 static int ntex;
 static u32 tex_bytes, tex_budget = 12u << 20;
 
+static u32 tex_gen;                  /* counts cache flushes: earlier lookups are void */
 static void tex_flush_all(void)
 {
 	int k;
-	for (k = 0; k < ntex; k++) if (texc[k].px) exph_free(heap_rt, texc[k].px);
-	ntex = 0; tex_bytes = 0;
+	for (k = 0; k < ntex; k++) { if (texc[k].px) exph_free(heap_rt, texc[k].px); texc[k].px = 0; }
+	ntex = 0; tex_bytes = 0; tex_gen++;
 }
 static void tex_invalidate(u32 a, u32 n)
 {
@@ -700,6 +700,7 @@ static struct tex *tex_get(u32 t)
 
 static u32 tex_sample(const struct tex *t, float u, float v, int wrap)
 {
+	if (!t->px) return 0xFFFFFFFF;
 	float fx = u * (float)t->w - 0.5f, fy = v * (float)t->h - 0.5f;
 	s32 x0 = (s32)floorf_(fx), y0 = (s32)floorf_(fy), x1, y1, k;
 	u32 ax = (u32)((fx - (float)x0) * 256), ay = (u32)((fy - (float)y0) * 256), c00, c01, c10, c11, out = 0;
@@ -743,48 +744,59 @@ static struct rtbuf *rt_find(u32 img, u32 ow, u32 oh)
 	for (k = 0; k < nrtb; k++) if (rtbs[k].img == img && rtbs[k].ow == ow && rtbs[k].oh == oh) return &rtbs[k];
 	return 0;
 }
+static struct rtbuf *cur_rt;
+static int rt_evict(void)                                                    /* free the target drawn longest ago */
+{
+	int k, o = -1;
+	for (k = 0; k < nrtb; k++) if (&rtbs[k] != cur_rt && rtbs[k].px != cfb && (o < 0 || rtbs[k].seq < rtbs[o].seq)) o = k;
+	if (o < 0) return 0;
+	exph_free(heap_rt, rtbs[o].px); if (rtbs[o].z) exph_free(heap_rt, rtbs[o].z);
+	if (cur_rt == &rtbs[nrtb - 1]) cur_rt = &rtbs[o];
+	rtbs[o] = rtbs[--nrtb];
+	return 1;
+}
+static void *rt_alloc(u32 n)                                                 /* runtime heap; makes room if it must */
+{
+	void *p = exph_alloc(heap_rt, n, 32);
+	if (!p) { tex_flush_all(); p = exph_alloc(heap_rt, n, 32); }
+	while (!p && rt_evict()) p = exph_alloc(heap_rt, n, 32);
+	return p;
+}
 static struct rtbuf *rt_buf(u32 cb)
 {
-	u32 img, w, h;
+	u32 img, w, h, maxw;
 	struct rtbuf *r;
+	u32 *px;
 	if (!cb) return 0;
 	img = *(u32 *)(cb + 0x24);
 	w = *(u32 *)(cb + 4); h = *(u32 *)(cb + 8);
 	if ((r = rt_find(img, w, h))) return r;
-	if (nrtb >= 64) return 0;
 	if (!w || !h || w > 4096 || h > 4096) return 0;
+	maxw = (sim && (scene_big || bigmem)) ? 160 : 80;                       /* Wii: offscreen passes 80 wide at most */
 	if (w >= 1280) { u32 fw = (sim && (scene_big || bigmem)) ? FBW : 160; h = h * fw / w; w = fw; }   /* full-screen layers: 160 wide on the Wii (memory) */
-	else while (w > 160) { w = (w + 1) / 2; h = (h + 1) / 2; }            /* harness: small, the CPU rasterizer is slow */
+	else while (w > maxw) { w = (w + 1) / 2; h = (h + 1) / 2; }
+	if (nrtb >= 64 && !rt_evict()) return 0;
+	if (sim && (scene_big || bigmem)) { px = (u32 *)rt_bump; rt_bump += (w * h * 4 + 31) & ~31u; }   /* harness: its extra memory */
+	else if (!(px = (u32 *)rt_alloc(w * h * 4))) return 0;                 /* Wii: the runtime render heap */
 	r = &rtbs[nrtb++];
-	r->img = img; r->ow = *(u32 *)(cb + 4); r->oh = *(u32 *)(cb + 8); r->w = w; r->h = h;
-	if (sim && (scene_big || bigmem)) {                                     /* harness: its extra memory */
-		r->px = (u32 *)rt_bump; rt_bump += (w * h * 4 + 31) & ~31u;
-		r->z = (u16 *)rt_bump; rt_bump += (w * h * 2 + 31) & ~31u;
-	} else {                                                                /* Wii: the runtime render heap */
-		r->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32);
-		r->z = (u16 *)exph_alloc(heap_rt, w * h * 2, 32);
-		if (!r->px || !r->z) {                                              /* make room: drop the texture cache */
-			if (r->px) exph_free(heap_rt, r->px); if (r->z) exph_free(heap_rt, r->z);
-			tex_flush_all();
-			r->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32);
-			r->z = (u16 *)exph_alloc(heap_rt, w * h * 2, 32);
-		}
-		while (!r->px || !r->z) {                                           /* then the targets drawn longest ago */
-			int k, o = -1;
-			if (r->px) exph_free(heap_rt, r->px); if (r->z) exph_free(heap_rt, r->z);
-			r->px = 0; r->z = 0;
-			for (k = 0; k < nrtb - 1; k++) if (rtbs[k].px != cfb && (o < 0 || rtbs[k].seq < rtbs[o].seq)) o = k;
-			if (o < 0) break;
-			exph_free(heap_rt, rtbs[o].px); exph_free(heap_rt, rtbs[o].z);
-			if (rtbs[o].px == rfb_src) rfb_src = 0;
-			rtbs[o] = rtbs[nrtb - 2]; rtbs[nrtb - 2] = rtbs[nrtb - 1]; nrtb--; r = &rtbs[nrtb - 1];
-			r->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32);
-			r->z = (u16 *)exph_alloc(heap_rt, w * h * 2, 32);
-		}
-		if (!r->px || !r->z) { if (r->px) exph_free(heap_rt, r->px); if (r->z) exph_free(heap_rt, r->z); nrtb--; return 0; }
-	}
-	mset(r->px, 0, w * h * 4); mset(r->z, 0xFF, w * h * 2);
+	r->img = img; r->ow = *(u32 *)(cb + 4); r->oh = *(u32 *)(cb + 8); r->w = w; r->h = h; r->seq = 0;
+	r->px = px; r->z = 0;                                                    /* depth only for passes that test it */
+	mset(r->px, 0, w * h * 4);
 	return r;
+}
+static u16 *rt_depth(void)                                                  /* the current target's depth, made on first use */
+{
+	u16 *z;
+	u32 n;
+	if (!cur_rt) return 0;
+	if (cur_rt->z) return cur_rt->z;
+	n = cur_rt->w * cur_rt->h * 2;
+	if (sim && (scene_big || bigmem)) { z = (u16 *)rt_bump; rt_bump += (n + 31) & ~31u; }
+	else z = (u16 *)rt_alloc(n);                                             /* may move cur_rt in the table */
+	if (!z || !cur_rt) return 0;
+	mset(z, 0xFF, n);
+	cur_rt->z = z;
+	return z;
 }
 /* the picture last drawn at an image address: agl aliases pool memory, and samples targets
    through views of other sizes (e.g. a 1280x720 target read as 640x360) */
@@ -827,7 +839,7 @@ static int target_select(u32 cb)
 	w = *(u32 *)(cb + 4); h = *(u32 *)(cb + 8); img = *(u32 *)(cb + 0x24);
 	if (img == drc_img || (w == 854 && h == 480)) return 0;                  /* GamePad picture: not shown */
 	if (!(r = rt_buf(cb))) return 0;
-	cfb = r->px; czb = r->z; cw = (s32)r->w; ch = (s32)r->h;
+	cfb = r->px; czb = r->z; cw = (s32)r->w; ch = (s32)r->h; cur_rt = r;
 	r->seq = ++rt_seq;
 	return 1;
 }
@@ -860,6 +872,7 @@ static void render_clear(u32 cb, double *f, int color, int depth, float z)
 		c = rgba((u32)(v[0] * 255), (u32)(v[1] * 255), (u32)(v[2] * 255), (u32)(v[3] * 255));
 		for (k = 0; k < (u32)(cw * ch); k++) cfb[k] = c;
 	}
+	if (depth && !czb && cur_rt) czb = rt_depth();
 	if (depth && czb) { u16 zz = (u16)(z <= 0 ? 0 : (z >= 1 ? 65535 : z * 65535)); for (k = 0; k < (u32)(cw * ch); k++) czb[k] = zz; }
 }
 
@@ -1253,19 +1266,26 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 		for (k = 0; k < (u32)d.ps->nalu; k++) if (d.ps->alus[k].op3 && d.ps->alus[k].inst == 0x10 && d.ps->alus[k].s[1].sel >= 256) { a = &d.ps->alus[k]; break; }
 		if (a) for (k = 0; k < 4; k++) { d.c1[k] = uf(st.psc[(a->s[1].sel - 256) * 4 + k]); d.c0[k] = uf(st.psc[(a->s[2].sel - 256) * 4 + k]); }
 	}
+	{ int pass; for (pass = 0; pass < 2; pass++) {                           /* again if the cache was flushed meanwhile */
+	u32 g0 = tex_gen;
+	for (k = 0; k < 16; k++) d.tx[k] = 0;
 	for (k = 0; k < (u32)d.ps->nfe; k++) {
 		const struct fetch *f = &d.ps->fe[k];
 		u32 r = f->res & 15, t = st.tex[r];
 		if (f->inst < 0x10 || f->inst > 0x1F || d.tx[r] || !t) continue;
 		if (is_rt(*(u32 *)(t + 0x24)) && !rt_latest(*(u32 *)(t + 0x24))) continue;   /* a target never drawn: white */
 		d.tx[r] = tex_get(t);
+		if (d.tx[r] && !d.tx[r]->px) d.tx[r] = 0;
 		if (st.samp[r]) d.twrap[r] = (*(u32 *)st.samp[r] & 7) == 0;
 	}
+	if (tex_gen == g0) break;
+	} if (tex_gen) for (k = 0; k < 16; k++) if (d.tx[k] && !d.tx[k]->px) d.tx[k] = 0; }
 	for (k = 0; k < 256 * 4; k++) psC[k] = uf(st.psc[k]);
 	frag_dbg = gx2_trace;
 	d.blend = (st.colorctl[1] & 1) != 0;
 	d.bsrc = (int)st.blend[1]; d.bdst = (int)st.blend[2]; d.sep = (int)st.blend[4]; d.asrc = (int)st.blend[5]; d.adst = (int)st.blend[6];
 	d.ztest = (int)st.depth[0]; d.zwrite = (int)st.depth[1]; d.zfunc = (int)st.depth[2];
+	if (d.ztest && !czb && cur_rt) { czb = rt_depth(); cfb = cur_rt->px; }
 	d.cull_front = (int)st.polyctl[1]; d.cull_back = (int)st.polyctl[2];
 	if (st.polyctl[0]) { int t = d.cull_front; d.cull_front = d.cull_back; d.cull_back = t; }
 	d.cull_front = d.cull_back = 0;                                          /* winding of the offscreen passes is not settled: draw both sides, the z test hides the back */
