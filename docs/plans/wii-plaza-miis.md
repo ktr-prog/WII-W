@@ -169,3 +169,13 @@ eleven shaders it found were matched against the original `agl_resource_cafe.szs
 Men.pack) and added to the keep list; the archive in `build/sd` was rebuilt. The decoding
 extension (FULLCF) is gone again. Harness: frames 60-240 show the plaza background, 37 draws per
 frame, ten times faster than with FULLCF.
+
+## Holder calc after the gate
+
+- +0x38c is a small state: 0 counts +0x394 up to 0x8058fd50() (a constant 180 frames), then 2.
+  It is a timer, not the Mii list. +0x438 is the frame counter of the 180-frame branch.
+- From 0x805b5894 the calc walks 7 slots at +0x368 (pointers, cleared each frame) and reads
+  +0x2fc/+0x35c/+0x360; the Mii entries must live behind those slots or behind +0x2e8 (the
+  object the start method stored from its argument, see 0x805b63e0: +0x2e0/+0x2ec).
+- The 180-frame branch (0x805b57a4 -> 0x80620510, 0x8056ea1c -> 0x805a7504) is never reached;
+  check +0x43c/+0x43d over time.
