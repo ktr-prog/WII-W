@@ -45,7 +45,7 @@ static int ramf_reserve(struct ramf *r, u32 need)
 	cap = need < 0x1000 ? 0x1000 : need + need / 2;
 	n = (u8 *)exph_alloc(heap_rt, cap, 32);
 	if (!n) return 0;
-	if (r->data) { mcpy(n, r->data, r->size); exph_free(heap_mem2, r->data); }
+	if (r->data) { mcpy(n, r->data, r->size); exph_free(heap_rt, r->data); }
 	r->data = n; r->cap = cap;
 	return 1;
 }
@@ -407,7 +407,7 @@ H(FSRemove)
 	if (!map_path((const char *)a[2], mp, sizeof mp)) return R(FS_NOT_FOUND);
 	r = ramf_find(mp);
 	if (!r) return R(FS_NOT_FOUND);
-	if (r->data) exph_free(heap_mem2, r->data);
+	if (r->data) exph_free(heap_rt, r->data);
 	r->used = 0;
 	return R(FS_OK);
 }
@@ -419,7 +419,7 @@ H(FSRename)
 	if (!map_path((const char *)a[2], a1, sizeof a1) || !map_path((const char *)a[3], a2, sizeof a2)) return R(FS_NOT_FOUND);
 	r = ramf_find(a1);
 	if (!r) return R(FS_NOT_FOUND);
-	{ struct ramf *o = ramf_find(a2); if (o && o != r) { if (o->data) exph_free(heap_mem2, o->data); o->used = 0; } }
+	{ struct ramf *o = ramf_find(a2); if (o && o != r) { if (o->data) exph_free(heap_rt, o->data); o->used = 0; } }
 	scpy(r->path, a2, sizeof r->path);
 	return R(FS_OK);
 }

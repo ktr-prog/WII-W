@@ -51,10 +51,11 @@ static void icache_range(u32 a, u32 n) { u32 e = a + n; a &= ~31u; for (; a < e;
 /* --------------------------------------------------------------------------------------------- */
 /* console (log on screen + kept for the tracer)                                                 */
 /* --------------------------------------------------------------------------------------------- */
+static int fb_picture;          /* the renderer owns the screen: the log stays off it (until a crash) */
 static void con_draw(void)
 {
 	int i, n = 0, y;
-	if (sim) return;
+	if (sim || fb_picture) return;
 	fill_rect(0, 0, FB_W, fb_h, C_BG);
 	draw_text(20, 8, "Wii U Menu port - runtime log", C_TITLE, C_BG, 0);
 	y = 30;
@@ -467,7 +468,7 @@ H(OSReport) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[0], a,
 H(COSWarn) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[1], a, 2, f, 0, stk); logf_("COSWarn: ", b, 0, 0, 0); return 0; }
 H(OSLogPrintf) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[3], a, 4, f, 0, stk); logf_("OSLog: ", b, 0, 0, 0); return 0; }
 H(OSConsoleWrite) { char b[160]; u32 n = a[1] < 159 ? a[1] : 159; UNUSED; mcpy(b, (void *)a[0], n); b[n] = 0; logf_("Console: ", b, 0, 0, 0); return 0; }
-H(OSPanic) { char b[200]; UNUSED; vfmt_args(b, sizeof b, (const char *)a[2], a, 3, f, 0, stk); logf_("OSPanic: ", (const char *)a[0], 0, a[1], 2); logf_("  msg: ", b, 0, 0, 0); logf_("  fmt: ", (const char *)a[2], " LR", stk[-1], 1); if (heap_mem2) { logf_("  MEM2 free", 0, 0, exph_free_total(heap_mem2, 0), 1); logf_("  largest", 0, 0, exph_free_total(heap_mem2, 1), 1); } if (heap_rt) logf_("  rt free", 0, 0, exph_free_total(heap_rt, 0), 1); if (base_heap[0]) { struct frmh *fh = (struct frmh *)base_heap[0]; logf_("  MEM1 frame free", 0, 0, fh->tail - fh->head, 1); } backtrace((u32 *)(stk - 2)); for (;;) idle_poll(); return 0; }
+H(OSPanic) { char b[200]; UNUSED; fb_picture = 0; vfmt_args(b, sizeof b, (const char *)a[2], a, 3, f, 0, stk); logf_("OSPanic: ", (const char *)a[0], 0, a[1], 2); logf_("  msg: ", b, 0, 0, 0); logf_("  fmt: ", (const char *)a[2], " LR", stk[-1], 1); if (heap_mem2) { logf_("  MEM2 free", 0, 0, exph_free_total(heap_mem2, 0), 1); logf_("  largest", 0, 0, exph_free_total(heap_mem2, 1), 1); } if (heap_rt) logf_("  rt free", 0, 0, exph_free_total(heap_rt, 0), 1); if (base_heap[0]) { struct frmh *fh = (struct frmh *)base_heap[0]; logf_("  MEM1 frame free", 0, 0, fh->tail - fh->head, 1); } backtrace((u32 *)(stk - 2)); for (;;) idle_poll(); return 0; }
 
 static void backtrace(u32 *fp)
 {
@@ -1367,6 +1368,7 @@ static void exc_show(void)
 	static const char *names[] = { "?", "?", "machine check", "DSI (data access)", "ISI (instruction fetch)", "?",
 	                               "alignment", "program", "FP unavailable" };
 	u32 id = v[6];
+	fb_picture = 0;
 	logf_("!! CPU exception: ", id < 9 ? names[id] : "?", 0, id << 8, 1);
 	logf_("   pc  (SRR0)", 0, 0, v[0], 1);
 	logf_("   msr (SRR1)", 0, 0, v[1], 1);

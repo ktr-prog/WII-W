@@ -11,8 +11,8 @@
  * Included from gx2.c.
  */
 
-#define FBW 640
-#define FBH 480
+#define FBW 320                    /* TV picture, shown doubled on the 640x480 XFB */
+#define FBH 240
 static u32 *rfb;                  /* RGBA8888 */
 static u16 *rzb;                  /* depth 0..65535 */
 /* current draw target: the TV picture (rfb/rzb, FBW x FBH) or an offscreen render target */
@@ -470,13 +470,13 @@ static u32 tex_bytes, tex_budget = 12u << 20;
 static void tex_flush_all(void)
 {
 	int k;
-	for (k = 0; k < ntex; k++) if (texc[k].px) exph_free(heap_mem2, texc[k].px);
+	for (k = 0; k < ntex; k++) if (texc[k].px) exph_free(heap_rt, texc[k].px);
 	ntex = 0; tex_bytes = 0;
 }
 static void tex_invalidate(u32 a, u32 n)
 {
 	int k;
-	for (k = 0; k < ntex; k++) if (texc[k].key + 1 > a && texc[k].key < a + n) { if (texc[k].px) exph_free(heap_mem2, texc[k].px); tex_bytes -= texc[k].bytes; texc[k] = texc[--ntex]; k--; }
+	for (k = 0; k < ntex; k++) if (texc[k].key + 1 > a && texc[k].key < a + n) { if (texc[k].px) exph_free(heap_rt, texc[k].px); tex_bytes -= texc[k].bytes; texc[k] = texc[--ntex]; k--; }
 }
 
 static u32 rgba(u32 r, u32 g, u32 b, u32 a) { return (r << 24) | (g << 16) | (b << 8) | a; }
@@ -717,14 +717,26 @@ static struct rtbuf *rt_buf(u32 cb)
 	img = *(u32 *)(cb + 0x24);
 	w = *(u32 *)(cb + 4); h = *(u32 *)(cb + 8);
 	if ((r = rt_find(img, w, h))) return r;
-	if (!(sim && (scene_big || bigmem)) || nrtb >= 64) return 0;          /* hardware: GX layer (to do) */
+	if (nrtb >= 64) return 0;
 	if (!w || !h || w > 4096 || h > 4096) return 0;
-	if (w >= 1280) { h = h * FBW / w; w = FBW; }                            /* full-screen layers: TV resolution */
+	if (w >= 1280) { u32 fw = (sim && (scene_big || bigmem)) ? FBW : 160; h = h * fw / w; w = fw; }   /* full-screen layers: 160 wide on the Wii (memory) */
 	else while (w > 160) { w = (w + 1) / 2; h = (h + 1) / 2; }            /* harness: small, the CPU rasterizer is slow */
 	r = &rtbs[nrtb++];
 	r->img = img; r->ow = *(u32 *)(cb + 4); r->oh = *(u32 *)(cb + 8); r->w = w; r->h = h;
-	r->px = (u32 *)rt_bump; rt_bump += (w * h * 4 + 31) & ~31u;
-	r->z = (u16 *)rt_bump; rt_bump += (w * h * 2 + 31) & ~31u;
+	if (sim && (scene_big || bigmem)) {                                     /* harness: its extra memory */
+		r->px = (u32 *)rt_bump; rt_bump += (w * h * 4 + 31) & ~31u;
+		r->z = (u16 *)rt_bump; rt_bump += (w * h * 2 + 31) & ~31u;
+	} else {                                                                /* Wii: the runtime render heap */
+		r->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32);
+		r->z = (u16 *)exph_alloc(heap_rt, w * h * 2, 32);
+		if (!r->px || !r->z) {                                              /* make room: drop the texture cache */
+			if (r->px) exph_free(heap_rt, r->px); if (r->z) exph_free(heap_rt, r->z);
+			tex_flush_all();
+			r->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32);
+			r->z = (u16 *)exph_alloc(heap_rt, w * h * 2, 32);
+		}
+		if (!r->px || !r->z) { if (r->px) exph_free(heap_rt, r->px); if (r->z) exph_free(heap_rt, r->z); nrtb--; return 0; }
+	}
 	mset(r->px, 0, w * h * 4); mset(r->z, 0xFF, w * h * 2);
 	return r;
 }
@@ -1233,17 +1245,18 @@ static void render_present(void)
 		}
 		return;
 	}
-	for (y = 0; y < FBH && y < fb_h; y++) {
+	fb_picture = 1;
+	for (y = 0; y < FBH; y++) {
 		const u32 *s = rfb + y * FBW;
-		u32 *dst = fb + y * (FB_W / 2);
-		for (x = 0; x < FBW; x += 2) {
-			u32 a = s[x], b = s[x + 1];
-			u32 r = ((a >> 24) + (b >> 24)) / 2, g = (((a >> 16) & 255) + ((b >> 16) & 255)) / 2, bl = (((a >> 8) & 255) + ((b >> 8) & 255)) / 2;
-			u32 y1 = 16 + ((299 * (a >> 24) + 587 * ((a >> 16) & 255) + 114 * ((a >> 8) & 255)) / 1000) * 219 / 255;
-			u32 y2 = 16 + ((299 * (b >> 24) + 587 * ((b >> 16) & 255) + 114 * ((b >> 8) & 255)) / 1000) * 219 / 255;
+		u32 *d0 = fb + (2 * y) * (FB_W / 2), *d1 = d0 + FB_W / 2;
+		for (x = 0; x < FBW; x++) {                                       /* one pixel -> 2x2 on the XFB */
+			u32 a = s[x], r = a >> 24, g = (a >> 16) & 255, bl = (a >> 8) & 255;
+			u32 yy = 16 + ((299 * r + 587 * g + 114 * bl) / 1000) * 219 / 255;
 			s32 cb = (-169 * (s32)r - 331 * (s32)g + 500 * (s32)bl) / 1000 + 128;
 			s32 cr = (500 * (s32)r - 419 * (s32)g - 81 * (s32)bl) / 1000 + 128;
-			dst[x / 2] = (y1 << 24) | ((u32)cb << 16) | (y2 << 8) | (u32)cr;
+			u32 v = (yy << 24) | ((u32)cb << 16) | (yy << 8) | (u32)cr;
+			if (2 * y < fb_h) d0[x] = v;
+			if (2 * y + 1 < fb_h) d1[x] = v;
 		}
 	}
 	fb_flush();
