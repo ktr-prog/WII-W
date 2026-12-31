@@ -69,3 +69,13 @@ depends on the Olive/BOSS updates that `rt.c` patches out (0x8056d924, 0x8056d92
 `KEEPOLV=1` (harness: the Olive/BOSS update patches left out): the menu crashes early on a null
 pointer at 0x80482e94 (lr 0x80482efc) before any holder method runs; the Olive path needs
 library state the HLE does not provide. Next: find the holder's creator statically instead.
+
+## Who creates the holder
+
+- Constructor 0x805b42fc (object 0x448 bytes; vtables 0x80aa503c at +0x78, 0x80aa5154 at +4).
+- Only reached through the factory stub 0x805b0ac8 (`li r3,0; b ctor`), which a static
+  initializer (0x805b0b58) registers with 0x80443ed0 under hashed keys at 0x80b5570c/0x80b55710
+  (0xb9ca6b8b, 0xbe39d4c3). So the holder is created by name from scene data, not by code.
+- None of the files left out of the SD package (`build/sd_removed`) is plaza-Mii related.
+- Next: find the lookup side of the 0x80443ed0 registry, break on it in the harness and see
+  which keys the plaza asks for; check whether 0xb9ca6b8b is ever requested.
