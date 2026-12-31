@@ -18,19 +18,20 @@ static u16 *rzb;                  /* depth 0..65535 */
 /* current draw target: the TV picture (rfb/rzb, FBW x FBH) or an offscreen render target */
 static u32 st_tri, st_w, st_area, st_cull, st_box, st_cov, st_z, st_px;     /* harness statistics */
 static u32 *cfb; static u16 *czb; static s32 cw = FBW, ch = FBH;
-struct rtbuf { u32 img, ow, oh, w, h, seq; u32 *px; u16 *z; };
+struct rtbuf { u32 img, ow, oh, w, h, seq; u32 *px; u16 *z; u32 zimg; };
 static struct rtbuf *rt_latest(u32 img);
 static struct rtbuf *rt_latest_other(u32 img);
+static struct rtbuf *rt_find_z(u32 zimg);
 static struct rtbuf *rt_find(u32 img, u32 ow, u32 oh);
 /* depth buffers: sampled by effects (fog, ambient occlusion); here they read as "far" */
-static u32 depth_img[32], depth_seq[32], rt_seq; static int ndepth;
+static u32 depth_img[32], depth_seq[32], rt_seq, cur_zimg; static int ndepth;
 static void depth_note(u32 img)                    /* the address now holds a depth buffer */
 {
 	int k;
 	if (!img) return;
 	for (k = 0; k < ndepth && depth_img[k] != img; k++) ;
 	if (k == ndepth) { if (ndepth < 32) ndepth++; else k = (int)(rt_seq & 31); }
-	depth_img[k] = img; depth_seq[k] = ++rt_seq;
+	depth_img[k] = img; depth_seq[k] = ++rt_seq; cur_zimg = img;
 }
 static int is_depth(u32 img)                       /* used as depth since it was last drawn as colour */
 {
@@ -258,6 +259,7 @@ struct tex {
 	u32 *px;                      /* RGBA8888, w*h */
 	u32 bytes;
 	u8 comp[4], sw;                /* render target views: the view's component select */
+	const u16 *z;                  /* a depth buffer: sampled as float depth */
 };
 struct vmstate {
 	float R[NREG][4];
@@ -468,6 +470,18 @@ static void vm_run(struct vmstate *m, const struct shader *sh)
 					u32 t;
 					if (f->inst < 0x10 || f->inst > 0x1F) continue;
 					src = m->R[f->src & (NREG - 1)];
+					if (m->tx[f->res & 15] && m->tx[f->res & 15]->z) {                /* depth: full precision, nearest */
+						const struct tex *x = m->tx[f->res & 15];
+						float u = f->ssel[0] < 4 ? src[f->ssel[0]] : 0, v = f->ssel[1] < 4 ? src[f->ssel[1]] : 0, dz;
+						s32 xi = (s32)(u * (float)x->w), yi = (s32)(v * (float)x->h);
+						if (xi < 0) xi = 0; if (yi < 0) yi = 0; if (xi >= (s32)x->w) xi = (s32)x->w - 1; if (yi >= (s32)x->h) yi = (s32)x->h - 1;
+						dz = x->z[yi * (s32)x->w + xi] / 65535.0f;
+						dst = m->R[f->dst & (NREG - 1)];
+						{ float o[4]; for (k = 0; k < 4; k++) o[k] = dst[k];
+						  for (k = 0; k < 4; k++) { u8 sl = f->dsel[k]; if (sl < 4) o[k] = dz; else if (sl == 4) o[k] = 0; else if (sl == 5) o[k] = 1; }
+						  for (k = 0; k < 4; k++) dst[k] = o[k]; }
+						continue;
+					}
 					t = m->tx[f->res & 15] ? tex_sample(m->tx[f->res & 15], f->ssel[0] < 4 ? src[f->ssel[0]] : 0, f->ssel[1] < 4 ? src[f->ssel[1]] : 0, m->twrap[f->res & 15]) : 0xFFFFFFFF;
 					tc[0] = (t >> 24) / 255.0f; tc[1] = ((t >> 16) & 255) / 255.0f; tc[2] = ((t >> 8) & 255) / 255.0f; tc[3] = (t & 255) / 255.0f;
 					if (vm_dbg) { char b[120], *p = fmt_str(b, "   smp res "); const struct tex *x = m->tx[f->res & 15]; p = fmt_dec(p, f->res); p = fmt_str(p, " img "); p = fmt_hex(p, x ? x->key : 0, 8);
@@ -676,10 +690,13 @@ static struct tex *tex_get(u32 t)
 	if (!t) return 0;
 	w = s[1]; h = s[2]; fmt = s[5]; img = s[9];
 	if (!img || !w || !h || w > 4096 || h > 4096) return 0;
-	if (is_depth(img)) {                               /* a depth buffer as texture: everything far */
-		static u32 far = 0xFFFFFFFF; static struct tex dt;
-		dt.key = img; dt.w = dt.h = 1; dt.fmt = fmt; dt.px = &far; dt.bytes = 0; dt.sw = 0;
-		return &dt;
+	if (is_depth(img)) {                               /* a depth buffer as texture: our depth of that pass, else far */
+		static u32 far = 0xFFFFFFFF; static struct tex dts[4]; static int nd;
+		struct tex *dt = &dts[nd++ & 3];
+		struct rtbuf *zr = rt_find_z(img);
+		dt->key = img; dt->fmt = fmt; dt->bytes = 0; dt->sw = 0; dt->px = &far;
+		if (zr) { dt->w = zr->w; dt->h = zr->h; dt->z = zr->z; } else { dt->w = dt->h = 1; dt->z = 0; }
+		return dt;
 	}
 	{
 		struct rtbuf *r = rt_find(img, w, h);          /* the target of this size at this address */
@@ -687,7 +704,7 @@ static struct tex *tex_get(u32 t)
 		if (r) {                                       /* a render target: its live picture */
 			static struct tex rtt[8]; static int nx;
 			struct tex *x = &rtt[nx++ & 7];
-			x->key = img; x->w = r->w; x->h = r->h; x->fmt = fmt; x->px = r->px; x->bytes = 0;
+			x->key = img; x->w = r->w; x->h = r->h; x->fmt = fmt; x->px = r->px; x->bytes = 0; x->z = 0;
 			x->comp[0] = *(u8 *)(t + 0x84); x->comp[1] = *(u8 *)(t + 0x85); x->comp[2] = *(u8 *)(t + 0x86); x->comp[3] = *(u8 *)(t + 0x87);
 			x->sw = !(x->comp[0] == 0 && x->comp[1] == 1 && x->comp[2] == 2 && x->comp[3] == 3);
 			return x;
@@ -706,7 +723,7 @@ static struct tex *tex_get(u32 t)
 	e->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32);
 	if (!e->px) { tex_flush_all(); e = &texc[0]; e->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32); if (!e->px) return 0; }
 	ntex++;
-	e->key = img; e->w = w; e->h = h; e->fmt = fmt; e->bytes = w * h * 4; tex_bytes += e->bytes;
+	e->key = img; e->w = w; e->h = h; e->fmt = fmt; e->bytes = w * h * 4; tex_bytes += e->bytes; e->z = 0; e->sw = 0;
 	if (*(u32 *)img == 0x57494954) {
 		decode_wiit((const u8 *)img + 32, w, h, *(u8 *)(img + 8), *(u8 *)(img + 9), e->px);
 	} else {
@@ -829,7 +846,7 @@ static struct rtbuf *rt_buf(u32 cb)
 	else if (!(px = (u32 *)rt_alloc(w * h * 4))) return 0;                 /* Wii: the runtime render heap */
 	r = &rtbs[nrtb++];
 	r->img = img; r->ow = *(u32 *)(cb + 4); r->oh = *(u32 *)(cb + 8); r->w = w; r->h = h; r->seq = 0;
-	r->px = px; r->z = 0;                                                    /* depth only for passes that test it */
+	r->px = px; r->z = 0; r->zimg = 0;                                                    /* depth only for passes that test it */
 	mset(r->px, 0, w * h * 4);
 	return r;
 }
@@ -853,6 +870,13 @@ static struct rtbuf *rt_latest(u32 img)
 {
 	int k; struct rtbuf *b = 0;
 	for (k = 0; k < nrtb; k++) if (rtbs[k].img == img && (!b || rtbs[k].seq > b->seq)) b = &rtbs[k];
+	return b;
+}
+/* the target whose depth was last kept in the depth buffer at zimg */
+static struct rtbuf *rt_find_z(u32 zimg)
+{
+	int k; struct rtbuf *b = 0;
+	for (k = 0; k < nrtb; k++) if (rtbs[k].zimg == zimg && rtbs[k].z && (!b || rtbs[k].seq > b->seq)) b = &rtbs[k];
 	return b;
 }
 /* agl's pools alias addresses: a texture view of another size, never the target now drawn */
@@ -921,6 +945,7 @@ static void render_clear(u32 cb, double *f, int color, int depth, float z)
 		for (k = 0; k < (u32)(cw * ch); k++) cfb[k] = c;
 	}
 	if (depth && !czb && cur_rt) czb = rt_depth();
+	if (depth && cur_rt) cur_rt->zimg = cur_zimg;
 	if (depth && czb) { u16 zz = (u16)(z <= 0 ? 0 : (z >= 1 ? 65535 : z * 65535)); for (k = 0; k < (u32)(cw * ch); k++) czb[k] = zz; }
 }
 
@@ -1349,6 +1374,7 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 	d.bsrc = (int)st.blend[1]; d.bdst = (int)st.blend[2]; d.sep = (int)st.blend[4]; d.asrc = (int)st.blend[5]; d.adst = (int)st.blend[6];
 	d.ztest = (int)st.depth[0]; d.zwrite = (int)st.depth[1]; d.zfunc = (int)st.depth[2];
 	if (d.ztest && !czb && cur_rt) { czb = rt_depth(); cfb = cur_rt->px; }
+	if ((d.ztest || d.zwrite) && cur_rt) cur_rt->zimg = cur_zimg;
 	d.cull_front = (int)st.polyctl[1]; d.cull_back = (int)st.polyctl[2];
 	if (st.polyctl[0]) { int t = d.cull_front; d.cull_front = d.cull_back; d.cull_back = t; }
 	d.cull_front = d.cull_back = 0;                                          /* winding of the offscreen passes is not settled: draw both sides, the z test hides the back */
