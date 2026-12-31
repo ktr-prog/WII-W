@@ -45,6 +45,7 @@ So the Miis are missing for lack of data, not because of the rewrite.
 card (the Wii's `shared2/menu/FaceLib/RFL_DB.dat`), converted from RFLCharData (0x4A bytes,
 big-endian bit fields) to FFLStoreData (0x60 bytes, version 3, little-endian bit fields,
 CRC16-CCITT at 0x5E). Harness with a synthetic database (one Mii "Testmii"): the menu calls
-GetMiiEx and gets the Mii, but frame 20 still has no Mii draws. Next: check whether FFL accepts the
-data (FFLiVerifyStoreData result / FFLInitCharModel calls) and which object would place the
-account Mii in the plaza.
+GetMiiEx and gets the Mii, but frame 20 still has no Mii draws. `tools/ffl_check.py` on the harness dump (`/tmp/simdump/act_mii.bin`): CRC and all value ranges
+are valid. GetMiiEx stores the Mii in the account cache (0x804b1ed0, 12 slots of 0x98 bytes).
+So the plaza does not place account Miis by itself; next is the code that turns topic entries
+into `cLoungeMii` objects (step 3).

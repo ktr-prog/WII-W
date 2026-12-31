@@ -144,6 +144,7 @@ static void act_mii_load(void)
 		if (j == 20) continue;
 		rfl_to_ffl(r, act_mii);
 		act_mii_state = 1;
+		if (sim) sim_dump("act_mii.bin", (u32)act_mii, 0x60);              /* harness: tools/ffl_check.py */
 		logf_("account Mii: Wii Mii", 0, 0, k, 2);
 		return;
 	}
