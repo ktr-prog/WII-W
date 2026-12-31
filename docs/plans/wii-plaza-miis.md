@@ -183,3 +183,7 @@ frame, ten times faster than with FULLCF.
   (+0x7c..+0x84 of an object) to +0x3a4..+0x3ac, and while +0x38c is 0 calls 0x805b4bf0 (uses
   +0x354, calls 0x80854a64). Then a ring at +0x428..+0x434, 0x805b0b04 (always 1) and work on
   +0x3b8 (0x8084e59c, 0x8084dce0). Next: what 0x805b4bf0 builds and what +0x354 holds.
+- 0x805b4bf0 only ends the timer (state 2). 0x805b4c38 sets a random delay at +0x354
+  (0x80854a64 is a random number; 60..120 or 180..300 frames). 0x805b4cb4 uses it and calls
+  0x8058d884(*(arg), 900): a timed request on another object; candidate for "show the next Mii".
+  Follow 0x8058d884 and who calls 0x805b4cb4.
