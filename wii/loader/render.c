@@ -20,6 +20,8 @@ static u32 st_tri, st_w, st_area, st_cull, st_box, st_cov, st_z, st_px;     /* h
 static u32 *cfb; static u16 *czb; static s32 cw = FBW, ch = FBH;
 struct rtbuf { u32 img, ow, oh, w, h, seq; u32 *px; u16 *z; };
 static struct rtbuf *rt_latest(u32 img);
+static struct rtbuf *rt_latest_other(u32 img);
+static u32 *rfb_src;
 static struct rtbuf *rt_find(u32 img, u32 ow, u32 oh);
 
 /* ---------------------------------------------------------------- small float math */
@@ -235,6 +237,11 @@ static struct shader *shader_get(u32 data, u32 size)
 
 /* ---------------------------------------------------------------- interpreter */
 #define NREG 128
+struct tex {
+	u32 key, w, h, fmt;           /* key: image address */
+	u32 *px;                      /* RGBA8888, w*h */
+	u32 bytes;
+};
 struct vmstate {
 	float R[NREG][4];
 	float PV[4], PS;
@@ -247,9 +254,9 @@ struct vmstate {
 	const struct tex *tx[16]; int twrap[16];
 	float exp_col[4];
 };
-struct tex;
 static u32 tex_sample(const struct tex *t, float u, float v, int wrap);
 
+static int vm_dbg;
 static float bswapf(u32 le) { return uf(__builtin_bswap32(le)); }
 
 static float vm_src(struct vmstate *m, const struct alu *a, int k, const struct group *g, const struct cfent *e)
@@ -428,6 +435,10 @@ static void vm_run(struct vmstate *m, const struct shader *sh)
 					src = m->R[f->src & (NREG - 1)];
 					t = m->tx[f->res & 15] ? tex_sample(m->tx[f->res & 15], f->ssel[0] < 4 ? src[f->ssel[0]] : 0, f->ssel[1] < 4 ? src[f->ssel[1]] : 0, m->twrap[f->res & 15]) : 0xFFFFFFFF;
 					tc[0] = (t >> 24) / 255.0f; tc[1] = ((t >> 16) & 255) / 255.0f; tc[2] = ((t >> 8) & 255) / 255.0f; tc[3] = (t & 255) / 255.0f;
+					if (vm_dbg) { char b[120], *p = fmt_str(b, "   smp res "); const struct tex *x = m->tx[f->res & 15]; p = fmt_dec(p, f->res); p = fmt_str(p, " img "); p = fmt_hex(p, x ? x->key : 0, 8);
+						p = fmt_str(p, " "); p = fmt_dec(p, x ? (s32)x->w : 0); p = fmt_str(p, "x"); p = fmt_dec(p, x ? (s32)x->h : 0); p = fmt_str(p, " fmt "); p = fmt_hex(p, x ? x->fmt : 0, 3);
+						p = fmt_str(p, x && !x->bytes ? " RT" : ""); p = fmt_str(p, " uv "); p = fmt_dec(p, (s32)(src[f->ssel[0] & 3] * 1000)); p = fmt_str(p, ","); p = fmt_dec(p, (s32)(src[f->ssel[1] & 3] * 1000));
+						p = fmt_str(p, " -> "); p = fmt_hex(p, t, 8); LOG(b); }
 					dst = m->R[f->dst & (NREG - 1)];
 					{ float o[4]; for (k = 0; k < 4; k++) o[k] = dst[k];
 					  for (k = 0; k < 4; k++) { u8 sl = f->dsel[k]; if (sl < 4) o[k] = tc[sl]; else if (sl == 4) o[k] = 0; else if (sl == 5) o[k] = 1; }
@@ -481,11 +492,7 @@ static void ps_classify(struct shader *sh)
 }
 
 /* ---------------------------------------------------------------- textures */
-struct tex {
-	u32 key, w, h, fmt;           /* key: image address */
-	u32 *px;                      /* RGBA8888, w*h */
-	u32 bytes;
-};
+
 #define MAXTEX 160
 static struct tex texc[MAXTEX];
 static int ntex;
@@ -634,7 +641,8 @@ static struct tex *tex_get(u32 t)
 	w = s[1]; h = s[2]; fmt = s[5]; img = s[9];
 	if (!img || !w || !h || w > 4096 || h > 4096) return 0;
 	{
-		struct rtbuf *r = rt_latest(img);
+		struct rtbuf *r = rt_find(img, w, h);          /* the target of this size at this address */
+		if (!r) r = rt_latest_other(img);              /* else the last one drawn, not the one being drawn */
 		if (r) {                                       /* a render target: its live picture */
 			static struct tex rtt[8]; static int nx;
 			struct tex *x = &rtt[nx++ & 7];
@@ -645,9 +653,11 @@ static struct tex *tex_get(u32 t)
 	for (k = 0; k < (u32)ntex; k++) if (texc[k].key == img && texc[k].fmt == fmt) return &texc[k];
 	if (ntex >= MAXTEX) tex_flush_all();
 	if (*(u32 *)img == 0x57494954) { w = *(u16 *)(img + 4); h = *(u16 *)(img + 6); }       /* "WIIT": our converted data */
-	else if (w * h > 512 * 512) {                                            /* big GPU textures: sample a reduced copy */
-		while (w * h > 512 * 512) { w = (w + 1) / 2; h = (h + 1) / 2; }
+	else {                                                                   /* big GPU textures: sample a reduced copy */
+		u32 cap = (sim && (scene_big || bigmem)) ? 512 * 512 : 64 * 64;        /* Wii: the picture is 160 wide */
+		while (w * h > cap) { w = (w + 1) / 2; h = (h + 1) / 2; }
 	}
+	if (!(sim && (scene_big || bigmem)) && tex_budget > (512u << 10)) tex_budget = 512u << 10;
 	if (tex_bytes + w * h * 4 > tex_budget) tex_flush_all();
 	e = &texc[ntex];
 	e->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32);
@@ -759,6 +769,18 @@ static struct rtbuf *rt_buf(u32 cb)
 			r->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32);
 			r->z = (u16 *)exph_alloc(heap_rt, w * h * 2, 32);
 		}
+		while (!r->px || !r->z) {                                           /* then the targets drawn longest ago */
+			int k, o = -1;
+			if (r->px) exph_free(heap_rt, r->px); if (r->z) exph_free(heap_rt, r->z);
+			r->px = 0; r->z = 0;
+			for (k = 0; k < nrtb - 1; k++) if (rtbs[k].px != cfb && (o < 0 || rtbs[k].seq < rtbs[o].seq)) o = k;
+			if (o < 0) break;
+			exph_free(heap_rt, rtbs[o].px); exph_free(heap_rt, rtbs[o].z);
+			if (rtbs[o].px == rfb_src) rfb_src = 0;
+			rtbs[o] = rtbs[nrtb - 2]; rtbs[nrtb - 2] = rtbs[nrtb - 1]; nrtb--; r = &rtbs[nrtb - 1];
+			r->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32);
+			r->z = (u16 *)exph_alloc(heap_rt, w * h * 2, 32);
+		}
 		if (!r->px || !r->z) { if (r->px) exph_free(heap_rt, r->px); if (r->z) exph_free(heap_rt, r->z); nrtb--; return 0; }
 	}
 	mset(r->px, 0, w * h * 4); mset(r->z, 0xFF, w * h * 2);
@@ -771,6 +793,13 @@ static struct rtbuf *rt_latest(u32 img)
 {
 	int k; struct rtbuf *b = 0;
 	for (k = 0; k < nrtb; k++) if (rtbs[k].img == img && (!b || rtbs[k].seq > b->seq)) b = &rtbs[k];
+	return b;
+}
+/* agl's pools alias addresses: a texture view of another size, never the target now drawn */
+static struct rtbuf *rt_latest_other(u32 img)
+{
+	int k; struct rtbuf *b = 0;
+	for (k = 0; k < nrtb; k++) if (rtbs[k].img == img && rtbs[k].px != cfb && (!b || rtbs[k].seq > b->seq)) b = &rtbs[k];
 	return b;
 }
 /* GX2CopyColorBufferToScanBuffer(TV): the colour buffer becomes the TV picture */
@@ -1021,6 +1050,7 @@ static float bf(int f, float s, float sa, float dd, float da)
 }
 
 static float psC[256 * 4];
+static int frag_dbg;
 static u32 frag(struct drawctx *d, const float in[4][4])
 {
 	float c[4];
@@ -1032,7 +1062,20 @@ static u32 frag(struct drawctx *d, const float in[4][4])
 		m.ps = 1; m.C = psC;
 		for (k = 0; k < 16; k++) { m.blk[k] = (const u32 *)st.pub[k]; m.blklen[k] = st.pubsz[k] / 4; m.tx[k] = d->tx[k]; m.twrap[k] = d->twrap[k]; }
 		m.exp_col[0] = m.exp_col[1] = m.exp_col[2] = 0; m.exp_col[3] = 1;
+		vm_dbg = frag_dbg && frag_dbg++ > 1;
 		vm_run(&m, ps);
+		vm_dbg = 0;
+		if (frag_dbg > 2) {                                                  /* harness: first pixel of a traced draw */
+			static const char *nm[6] = { "  R0", "  R1", "  R2", "  out", "  fe0", "  tx0" };
+			const float *v[4] = { in[0], in[1], in[2], m.exp_col };
+			int q;
+			frag_dbg = 0;
+			for (q = 0; q < 4; q++) { char b[120], *p = fmt_str(b, nm[q]); int z; for (z = 0; z < 4; z++) { p = fmt_str(p, " "); p = fmt_dec(p, (s32)(v[q][z] * 1000)); } LOG(b); }
+			if (ps->nfe) { const struct fetch *f = &ps->fe[0]; char b[120], *p = fmt_str(b, "  fe0 inst "); p = fmt_dec(p, f->inst); p = fmt_str(p, " res "); p = fmt_dec(p, f->res);
+				p = fmt_str(p, " src "); p = fmt_dec(p, f->src); p = fmt_str(p, " dst "); p = fmt_dec(p, f->dst); p = fmt_str(p, " ssel "); p = fmt_dec(p, f->ssel[0]); p = fmt_dec(p, f->ssel[1]);
+				p = fmt_str(p, " dsel "); p = fmt_dec(p, f->dsel[0]); p = fmt_dec(p, f->dsel[1]); p = fmt_dec(p, f->dsel[2]); p = fmt_dec(p, f->dsel[3]);
+				p = fmt_str(p, d->tx[f->res & 15] ? " tex" : " NOTEX"); p = fmt_str(p, " ncf "); p = fmt_dec(p, ps->ncf); p = fmt_str(p, " nfe "); p = fmt_dec(p, ps->nfe); LOG(b); }
+		}
 		for (k = 0; k < 4; k++) { c[k] = m.exp_col[k]; if (!(c[k] > 0)) c[k] = 0; if (c[k] > 1) c[k] = 1; }
 		return rgba((u32)(c[0] * 255 + 0.5f), (u32)(c[1] * 255 + 0.5f), (u32)(c[2] * 255 + 0.5f), (u32)(c[3] * 255 + 0.5f));
 	}
@@ -1069,7 +1112,17 @@ static void tri(struct drawctx *d, const struct vout *a, const struct vout *b, c
 	maxy = a->y > b->y ? a->y : b->y; if (c->y > maxy) maxy = c->y;
 	x0 = (s32)floorf_(minx); x1 = (s32)floorf_(maxx) + 1; y0 = (s32)floorf_(miny); y1 = (s32)floorf_(maxy) + 1;
 	if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > cw) x1 = cw; if (y1 > ch) y1 = ch;
-	if (x0 >= x1 || y0 >= y1) { st_box++; return; }
+	if (x0 >= x1 || y0 >= y1) {
+		st_box++;
+		if (frag_dbg == 1) {
+			char ln[160], *p = fmt_str(ln, "  box-rej ");
+			const struct vout *u[3]; int q;
+			u[0] = a; u[1] = b; u[2] = c;
+			for (q = 0; q < 3; q++) { p = fmt_dec(p, (s32)u[q]->x); p = fmt_str(p, ","); p = fmt_dec(p, (s32)u[q]->y); p = fmt_str(p, " iw "); p = fmt_dec(p, (s32)(u[q]->iw * 1000)); p = fmt_str(p, "  "); }
+			LOG(ln); frag_dbg = 5;
+		}
+		return;
+	}
 	for (y = y0; y < y1; y++) {
 		float py = (float)y + 0.5f;
 		for (x = x0; x < x1; x++) {
@@ -1162,12 +1215,12 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 		}
 	}
 	if (sim && *(volatile u32 *)0x80003F14) return;                      /* harness: rendering off */
-	if (!st.vs || !st.ps || !target_select(st.cb)) { rskipped++; return; }
+	if (!st.vs || !st.ps || !target_select(st.cb)) { rskipped++; if (gx2_trace) LOG(!st.vs || !st.ps ? "  -> no shader" : "  -> no target"); return; }
 	mset(&d, 0, sizeof d);
 	vsr = (u32 *)st.vs; psr = (u32 *)st.ps;
 	d.vs = shader_get(vsr[53], vsr[52]);
 	d.ps = shader_get(psr[42], psr[41]);
-	if (!d.vs || !d.ps) { rskipped++; return; }
+	if (!d.vs || !d.ps) { rskipped++; if (gx2_trace) LOG("  -> shader not decoded"); return; }
 	if (!d.ps->recipe) ps_classify(d.ps);
 	if (d.ps->recipe >= RC_TEX && d.ps->recipe <= RC_TEXCOLOR) {             /* post-processing pass: reads a render target */
 		u32 t = st.tex[d.ps->tex_res & 15];
@@ -1186,7 +1239,7 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 	/* viewport -> framebuffer */
 	cbw = *(u32 *)(st.cb + 4); cbh = *(u32 *)(st.cb + 8);
 	vp = (float *)st.viewport;
-	if (vp[2] > 0 && vp[3] > 0) {
+	if (vp[2] != 0 && vp[3] != 0 && vp[2] == vp[2] && vp[3] == vp[3]) {      /* a negative height flips y (offscreen passes) */
 		d.sx = vp[2] * cw / cbw; d.sy = vp[3] * ch / cbh; d.ox = vp[0] * cw / cbw; d.oy = vp[1] * ch / cbh;
 	} else { d.sx = (float)cw; d.sy = (float)ch; }
 	/* pixel side */
@@ -1209,11 +1262,13 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 		if (st.samp[r]) d.twrap[r] = (*(u32 *)st.samp[r] & 7) == 0;
 	}
 	for (k = 0; k < 256 * 4; k++) psC[k] = uf(st.psc[k]);
+	frag_dbg = gx2_trace;
 	d.blend = (st.colorctl[1] & 1) != 0;
 	d.bsrc = (int)st.blend[1]; d.bdst = (int)st.blend[2]; d.sep = (int)st.blend[4]; d.asrc = (int)st.blend[5]; d.adst = (int)st.blend[6];
 	d.ztest = (int)st.depth[0]; d.zwrite = (int)st.depth[1]; d.zfunc = (int)st.depth[2];
 	d.cull_front = (int)st.polyctl[1]; d.cull_back = (int)st.polyctl[2];
 	if (st.polyctl[0]) { int t = d.cull_front; d.cull_front = d.cull_back; d.cull_back = t; }
+	d.cull_front = d.cull_back = 0;                                          /* winding of the offscreen passes is not settled: draw both sides, the z test hides the back */
 	d.atest = (int)st.alphatest[0]; d.afunc = (int)st.alphatest[1]; d.aref = uf(st.alphatest[2]);
 	for (k = 0; k < 256 * 4; k++) vsC[k] = uf(st.vsc[k]);
 	vcache_gen += 0x01000000;
@@ -1254,10 +1309,20 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 	}
 #undef IDX
 	if (gx2_trace) {
+		static u32 lt, lc, lp, lw, la, lcu, lb, lz;
+		char b[160], *p = fmt_str(b, "  stats tri "); p = fmt_dec(p, (s32)(st_tri - lt)); p = fmt_str(p, " w "); p = fmt_dec(p, (s32)(st_w - lw));
+		p = fmt_str(p, " area "); p = fmt_dec(p, (s32)(st_area - la)); p = fmt_str(p, " cull "); p = fmt_dec(p, (s32)(st_cull - lcu)); p = fmt_str(p, " box "); p = fmt_dec(p, (s32)(st_box - lb));
+		p = fmt_str(p, " cov "); p = fmt_dec(p, (s32)(st_cov - lc)); p = fmt_str(p, " z "); p = fmt_dec(p, (s32)(st_z - lz)); p = fmt_str(p, " px "); p = fmt_dec(p, (s32)(st_px - lp));
+		{ float *v = (float *)st.viewport; p = fmt_str(p, " vp "); p = fmt_dec(p, (s32)v[0]); p = fmt_str(p, ","); p = fmt_dec(p, (s32)v[1]); p = fmt_str(p, ","); p = fmt_dec(p, (s32)v[2]); p = fmt_str(p, ","); p = fmt_dec(p, (s32)v[3]);
+		  p = fmt_str(p, " pc "); p = fmt_dec(p, (s32)st.polyctl[0]); p = fmt_dec(p, (s32)st.polyctl[1]); p = fmt_dec(p, (s32)st.polyctl[2]); }
+		LOG(b); lt = st_tri; lc = st_cov; lp = st_px; lw = st_w; la = st_area; lcu = st_cull; lb = st_box; lz = st_z;
+	}
+	if (gx2_trace) {
 		static u32 nd;
 		char nm[40], *p = fmt_str(nm, "snap");
-		p = fmt_dec(p, (s32)(1000 + nd++)); p = fmt_str(p, "_r"); p = fmt_dec(p, d.ps->recipe); fmt_str(p, ".rgba");
-		sim_dump(nm, (u32)rfb, FBW * FBH * 4);
+		p = fmt_dec(p, (s32)(1000 + nd++)); p = fmt_str(p, "_"); p = fmt_dec(p, cw); p = fmt_str(p, "x"); p = fmt_dec(p, ch);
+		p = fmt_str(p, "_"); p = fmt_hex(p, st.cb ? *(u32 *)(st.cb + 0x24) : 0, 8); fmt_str(p, ".rgba");
+		sim_dump(nm, (u32)cfb, cw * ch * 4);                               /* the target after this draw */
 	}
 }
 
