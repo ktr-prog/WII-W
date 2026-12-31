@@ -361,6 +361,8 @@ H(GX2SetDepthStencilControl) { UNUSED; mcpy(st.depth, a, 32); return 0; }
 H(GX2SetAlphaTest) { UNUSED; st.alphatest[0] = a[0]; st.alphatest[1] = a[1]; st.alphatest[2] = f2bits(f[0]); return 0; }
 H(GX2SetPolygonControl) { UNUSED; mcpy(st.polyctl, a, 32); return 0; }
 static void rt_note(u32 cb);
+static void depth_note(u32 img);
+H(GX2SetDepthBuffer) { UNUSED; if (a[0]) depth_note(*(u32 *)(a[0] + 0x24)); return 0; }
 H(GX2SetColorBuffer) { UNUSED; if (a[1] == 0) st.cb = a[0]; rt_note(a[0]); return 0; }
 H(GX2SetViewport) { u32 k; UNUSED; for (k = 0; k < 6; k++) st.viewport[k] = f2bits(f[k]); return 0; }
 H(GX2SetScissor) { UNUSED; mcpy(st.scissor, a, 16); return 0; }
@@ -479,7 +481,7 @@ static const struct hentry gx2_table[] = {
 	GE(GX2SetFetchShader), GE(GX2SetVertexShader), GE(GX2SetPixelShader), GE(GX2SetVertexUniformReg),
 	GE(GX2SetPixelUniformReg), GE(GX2SetVertexUniformBlock), GE(GX2SetPixelUniformBlock), GE(GX2SetPixelTexture),
 	GE(GX2SetPixelSampler), GE(GX2SetAttribBuffer), GE(GX2SetBlendControl), GE(GX2SetColorControl),
-	GE(GX2SetDepthStencilControl), GE(GX2SetAlphaTest), GE(GX2SetPolygonControl), GE(GX2Invalidate), GE(GX2SetColorBuffer), GE(GX2SetViewport), GE(GX2SetScissor),
+	GE(GX2SetDepthStencilControl), GE(GX2SetAlphaTest), GE(GX2SetPolygonControl), GE(GX2Invalidate), GE(GX2SetColorBuffer), GE(GX2SetDepthBuffer), GE(GX2SetViewport), GE(GX2SetScissor),
 	GE(GX2CopyColorBufferToScanBuffer),
 	GE(GX2SetupContextStateEx), GE(GX2SetupContextState), GE(GX2GetContextStateDisplayList), GE(GX2SetContextState),
 	GE(GX2DrawEx), GE(GX2DrawIndexedEx), GE(GX2ClearColor), GE(GX2ClearBuffersEx), GE(GX2ClearDepthStencilEx),

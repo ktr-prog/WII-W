@@ -22,6 +22,23 @@ struct rtbuf { u32 img, ow, oh, w, h, seq; u32 *px; u16 *z; };
 static struct rtbuf *rt_latest(u32 img);
 static struct rtbuf *rt_latest_other(u32 img);
 static struct rtbuf *rt_find(u32 img, u32 ow, u32 oh);
+/* depth buffers: sampled by effects (fog, ambient occlusion); here they read as "far" */
+static u32 depth_img[32], depth_seq[32], rt_seq; static int ndepth;
+static void depth_note(u32 img)                    /* the address now holds a depth buffer */
+{
+	int k;
+	if (!img) return;
+	for (k = 0; k < ndepth && depth_img[k] != img; k++) ;
+	if (k == ndepth) { if (ndepth < 32) ndepth++; else k = (int)(rt_seq & 31); }
+	depth_img[k] = img; depth_seq[k] = ++rt_seq;
+}
+static int is_depth(u32 img)                       /* used as depth since it was last drawn as colour */
+{
+	int k;
+	struct rtbuf *r = rt_latest(img);
+	for (k = 0; k < ndepth; k++) if (depth_img[k] == img) return !r || depth_seq[k] > r->seq;
+	return 0;
+}
 
 /* ---------------------------------------------------------------- small float math */
 static float fabsf_(float x) { return x < 0 ? -x : x; }
@@ -240,6 +257,7 @@ struct tex {
 	u32 key, w, h, fmt;           /* key: image address */
 	u32 *px;                      /* RGBA8888, w*h */
 	u32 bytes;
+	u8 comp[4], sw;                /* render target views: the view's component select */
 };
 struct vmstate {
 	float R[NREG][4];
@@ -640,6 +658,11 @@ static struct tex *tex_get(u32 t)
 	if (!t) return 0;
 	w = s[1]; h = s[2]; fmt = s[5]; img = s[9];
 	if (!img || !w || !h || w > 4096 || h > 4096) return 0;
+	if (is_depth(img)) {                               /* a depth buffer as texture: everything far */
+		static u32 far = 0xFFFFFFFF; static struct tex dt;
+		dt.key = img; dt.w = dt.h = 1; dt.fmt = fmt; dt.px = &far; dt.bytes = 0; dt.sw = 0;
+		return &dt;
+	}
 	{
 		struct rtbuf *r = rt_find(img, w, h);          /* the target of this size at this address */
 		if (!r) r = rt_latest_other(img);              /* else the last one drawn, not the one being drawn */
@@ -647,6 +670,8 @@ static struct tex *tex_get(u32 t)
 			static struct tex rtt[8]; static int nx;
 			struct tex *x = &rtt[nx++ & 7];
 			x->key = img; x->w = r->w; x->h = r->h; x->fmt = fmt; x->px = r->px; x->bytes = 0;
+			x->comp[0] = *(u8 *)(t + 0x84); x->comp[1] = *(u8 *)(t + 0x85); x->comp[2] = *(u8 *)(t + 0x86); x->comp[3] = *(u8 *)(t + 0x87);
+			x->sw = !(x->comp[0] == 0 && x->comp[1] == 1 && x->comp[2] == 2 && x->comp[3] == 3);
 			return x;
 		}
 	}
@@ -712,6 +737,12 @@ static u32 tex_sample(const struct tex *t, float u, float v, int wrap)
 		u32 a = (c00 >> k) & 255, b = (c01 >> k) & 255, c = (c10 >> k) & 255, d = (c11 >> k) & 255;
 		u32 top = a * (256 - ax) + b * ax, bot = c * (256 - ax) + d * ax;
 		out |= (((top * (256 - ay) + bot * ay) >> 16) & 255) << k;
+	}
+	if (t->sw) {
+		u32 v4[4], o[4];
+		for (k = 0; k < 4; k++) v4[k] = (out >> (24 - 8 * k)) & 255;
+		for (k = 0; k < 4; k++) o[k] = t->comp[k] < 4 ? v4[t->comp[k]] : (t->comp[k] == 5 ? 255 : 0);
+		out = rgba(o[0], o[1], o[2], o[3]);
 	}
 	return out;
 }
@@ -800,7 +831,6 @@ static u16 *rt_depth(void)                                                  /* t
 }
 /* the picture last drawn at an image address: agl aliases pool memory, and samples targets
    through views of other sizes (e.g. a 1280x720 target read as 640x360) */
-static u32 rt_seq;
 static struct rtbuf *rt_latest(u32 img)
 {
 	int k; struct rtbuf *b = 0;
