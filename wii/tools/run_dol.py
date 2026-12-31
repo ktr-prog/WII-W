@@ -38,6 +38,7 @@ for s in elf.iter_sections():
 uc.mem_write(0x80003F00, struct.pack(">I", 0x53494D55))
 if os.environ.get("BIGMEM"): uc.mem_write(0x80003F04, struct.pack(">I", 0x4249474D))
 if os.environ.get("TRACEFRAME"): uc.mem_write(0x80003F08, struct.pack(">I", int(os.environ["TRACEFRAME"])))
+if os.environ.get("FULLCF"): uc.mem_write(0x80003F38, struct.pack(">I", 1))   # renderer: decode clauses beyond a CF-only size (experiment)
 if os.environ.get("NOPLAZASTART"): uc.mem_write(0x80003F34, struct.pack(">I", 1))   # loader: no plaza start thunk (comparison)
 if os.environ.get("FORCEACT"): uc.mem_write(0x80003F30, struct.pack(">I", 1))   # loader: lounge actors forced active (experiment)
 if os.environ.get("KEEPOLV"): uc.mem_write(0x80003F2C, struct.pack(">I", 1))   # loader: keep the Olive/BOSS updates (experiment)

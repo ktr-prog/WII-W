@@ -154,6 +154,24 @@ static struct shader *shader_get(u32 data, u32 size)
 	sh->alus = &alu_pool[alu_used];
 	sh->groups = &grp_pool[grp_used];
 #define LE(x) __builtin_bswap32(x)
+	{	/* the size field can cover only the CF words (the plaza's TV pass: 0x20 bytes);
+		   take the clauses the CF points at as part of the program */
+		u32 need = nw;
+		for (i = 0; i < 64; i++) {
+			u32 w0 = LE(w[i * 2]), w1 = LE(w[i * 2 + 1]), endw;
+			if (i * 2 + 2 > need) need = i * 2 + 2;
+			if (((w1 >> 28) & 3) >= 2) endw = (w0 & 0x3FFFFF) * 2 + (((w1 >> 18) & 0x7F) + 1) * 2;
+			else {
+				u32 inst = (w1 >> 23) & 0x7F, cnt = (((w1 >> 10) & 7) | ((w1 >> 16) & 8)) + 1;
+				endw = (inst == 1 || inst == 2 || inst == 3) ? (w0 & 0xFFFFFF) * 2 + cnt * 4 : 0;   /* TEX / VTX clauses */
+				if (endw > need && endw < 0x4000) need = endw;
+				if ((w1 >> 21) & 1) break;                                                        /* end of program */
+				continue;
+			}
+			if (endw > need && endw < 0x4000) need = endw;
+		}
+		if (need > nw && size <= 0x40 && sim && *(volatile u32 *)0x80003F38) nw = need;   /* harness FULLCF (experiment): much slower */
+	}
 	for (i = 0; i * 2 + 1 < nw && sh->ncf < 64; i++) {
 		u32 w0 = LE(w[i * 2]), w1 = LE(w[i * 2 + 1]);
 		struct cfent *e = &sh->cf[sh->ncf++];

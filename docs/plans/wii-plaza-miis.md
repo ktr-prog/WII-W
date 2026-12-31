@@ -153,3 +153,8 @@ Fixed on the way, without changing the black: shader structs are latched at bind
 colour buffer and textures, and the decoded-shader cache is keyed on program contents as well as
 its address. Next: dump 0x600 bytes of that program (draw dump now does) and check what the size
 field means for this shader; then log the VM registers per ALU clause for one pixel.
+
+`shader_get` decodes only `size` bytes; for the TV pass that is just the CF words, so its ALU
+clauses were never decoded (output 0 = black). Decoding the clauses the CF points at (harness
+`FULLCF=1`) makes the harness about ten times slower: it no longer reaches frame 60 within half
+an hour, so the result is not checked yet. Off by default until it is.
