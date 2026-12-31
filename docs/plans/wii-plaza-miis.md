@@ -49,3 +49,13 @@ GetMiiEx and gets the Mii, but frame 20 still has no Mii draws. `tools/ffl_check
 are valid. GetMiiEx stores the Mii in the account cache (0x804b1ed0, 12 slots of 0x98 bytes).
 So the plaza does not place account Miis by itself; next is the code that turns topic entries
 into `cLoungeMii` objects (step 3).
+
+## LoungeMiiHolder map (in progress)
+
+vtable at 0x80aa50d8 (entries are pairs of function and this-offset): 0x805b6984, 0x805b6988,
+0x805b6cb0 (type name), 0x805b698c, 0x80443d10, 0x805b6804, ..., 0x805b6c58, 0x80443d8c,
+0x805b6408, 0x805b63e0, 0x805b6458, 0x805b5cec, 0x805b65ac, then a second base at this-offset
+0x40000/0xfffc0000 with 0x805b42f4. Its code (0x805b42f4-0x805b6cb0) calls into the class right
+after it (0x805b7b18, 0x805b8a9c; same range as `miibtn_stub[]`) and into 0x805b13c0,
+0x805af974, 0x8058eb38/4c/0c and 0x80577b58/98. Candidates for "one Mii per entry": the
+callers of 0x805b7b18 and 0x805b8a9c.
