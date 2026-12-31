@@ -101,3 +101,18 @@ init/update and what gates them (likely "topic data ready").
   its list is filled elsewhere (topic data).
 - Next: find who calls the lounge actors' start method (the vtable slot of 0x805b63e0 /
   0x805ae408) and what it waits for; then fill the holder's Mii list from RFL_DB.dat.
+
+## Who starts the lounge
+
+Chain (all addresses in men.rpx as loaded at 0x80400000):
+- Lounge actors' start method sits at vtable slot 0xfc (vtable at actor+0x78); the diorama
+  controller calls it for its children at 0x805aeff0/0x805af078, in 0x805aef58.
+- 0x805aef58 is called only from 0x805a8ec0 (LoungeCameraController), which then calls the
+  GamePad Mii button object (0x805b72cc, 0x805b9d04; `miibtn_stub[]`).
+- 0x805a8ec0 is called from 0x806451fc/0x80645220 inside 0x80645144, gated by 0x80566634 and
+  0x8056f06c (byte 0xd4 of the object from 0x8056ee50).
+- 0x80645144 is a state function of a state machine (thunk 0x80649558, state table entries of
+  0x20 bytes around 0x80ab62ec). None of the states 0x806448ac, 0x80644c24, 0x80644c64,
+  0x80644ce4, 0x80644e88, 0x80644f50, 0x80645144, 0x8064557c runs in the harness: the owner of
+  this state machine is never stepped. Next: find that owner (who stores the table / calls the
+  state machine update) and why it does not run (the plaza-only patches or the account flow).
