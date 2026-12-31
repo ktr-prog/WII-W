@@ -179,3 +179,7 @@ frame, ten times faster than with FULLCF.
   object the start method stored from its argument, see 0x805b63e0: +0x2e0/+0x2ec).
 - The 180-frame branch (0x805b57a4 -> 0x80620510, 0x8056ea1c -> 0x805a7504) is never reached;
   check +0x43c/+0x43d over time.
+- Rest of the calc: reads +0x2fc and +0x2e8 (the object handed in at start), copies a position
+  (+0x7c..+0x84 of an object) to +0x3a4..+0x3ac, and while +0x38c is 0 calls 0x805b4bf0 (uses
+  +0x354, calls 0x80854a64). Then a ring at +0x428..+0x434, 0x805b0b04 (always 1) and work on
+  +0x3b8 (0x8084e59c, 0x8084dce0). Next: what 0x805b4bf0 builds and what +0x354 holds.
