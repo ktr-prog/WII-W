@@ -158,3 +158,14 @@ field means for this shader; then log the VM registers per ALU clause for one pi
 clauses were never decoded (output 0 = black). Decoding the clauses the CF points at (harness
 `FULLCF=1`) makes the harness about ten times slower: it no longer reaches frame 60 within half
 an hour, so the result is not checked yet. Off by default until it is.
+
+## Black TV picture: solved
+
+The real cause: `tools/shader_keep.txt` (the list of shaders `szsshader.py`/`packshrink.py`
+keep in the shader archives) was measured while the plaza was paused, so the post-effect
+shaders the running plaza uses were stripped to 0x20-byte stubs (CF words only, output 0).
+The harness now logs `STUBSHADER` with the first 8 words whenever a stub is drawn with; the
+eleven shaders it found were matched against the original `agl_resource_cafe.szs` (from
+Men.pack) and added to the keep list; the archive in `build/sd` was rebuilt. The decoding
+extension (FULLCF) is gone again. Harness: frames 60-240 show the plaza background, 37 draws per
+frame, ten times faster than with FULLCF.

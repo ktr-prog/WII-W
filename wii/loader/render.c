@@ -154,23 +154,8 @@ static struct shader *shader_get(u32 data, u32 size)
 	sh->alus = &alu_pool[alu_used];
 	sh->groups = &grp_pool[grp_used];
 #define LE(x) __builtin_bswap32(x)
-	{	/* the size field can cover only the CF words (the plaza's TV pass: 0x20 bytes);
-		   take the clauses the CF points at as part of the program */
-		u32 need = nw;
-		for (i = 0; i < 64; i++) {
-			u32 w0 = LE(w[i * 2]), w1 = LE(w[i * 2 + 1]), endw;
-			if (i * 2 + 2 > need) need = i * 2 + 2;
-			if (((w1 >> 28) & 3) >= 2) endw = (w0 & 0x3FFFFF) * 2 + (((w1 >> 18) & 0x7F) + 1) * 2;
-			else {
-				u32 inst = (w1 >> 23) & 0x7F, cnt = (((w1 >> 10) & 7) | ((w1 >> 16) & 8)) + 1;
-				endw = (inst == 1 || inst == 2 || inst == 3) ? (w0 & 0xFFFFFF) * 2 + cnt * 4 : 0;   /* TEX / VTX clauses */
-				if (endw > need && endw < 0x4000) need = endw;
-				if ((w1 >> 21) & 1) break;                                                        /* end of program */
-				continue;
-			}
-			if (endw > need && endw < 0x4000) need = endw;
-		}
-		if (need > nw && size <= 0x40 && sim && *(volatile u32 *)0x80003F38) nw = need;   /* harness FULLCF (experiment): much slower */
+	if (sim && size == 0x20) {                                         /* harness: a stripped shader in use: add it to tools/shader_keep.txt */
+		char b[120], *p = fmt_str(b, "STUBSHADER"); u32 j; for (j = 0; j < 8; j++) { p = fmt_str(p, " "); p = fmt_hex(p, w[j], 8); } LOG(b);
 	}
 	for (i = 0; i * 2 + 1 < nw && sh->ncf < 64; i++) {
 		u32 w0 = LE(w[i * 2]), w1 = LE(w[i * 2 + 1]);
@@ -468,6 +453,11 @@ static void vm_run(struct vmstate *m, const struct shader *sh)
 				}
 				if (pred >= 0) active = pred;
 			}
+			if (vm_dbg) {                                                      /* harness: registers after this clause */
+				int q, z; char b[220], *pp = fmt_str(b, "   alu cf"); pp = fmt_dec(pp, pc); pp = fmt_str(pp, active ? " act" : " off");
+				for (q = 0; q < 6; q++) { pp = fmt_str(pp, " R"); pp = fmt_dec(pp, q); pp = fmt_str(pp, "="); for (z = 0; z < 4; z++) { pp = fmt_dec(pp, (s32)(m->R[q][z] * 1000)); if (z < 3) pp = fmt_str(pp, ","); } }
+				LOG(b);
+			}
 			if (e->name == 10) active = sp ? stack[--sp] : 1;                /* ALU_POP_AFTER */
 			else if (e->name == 11) { if (sp) sp--; active = sp ? stack[--sp] : 1; }
 		} else if (e->type == CF_EXP) {
@@ -517,6 +507,7 @@ static void vm_run(struct vmstate *m, const struct shader *sh)
 			}
 		} else if (e->type == CF_CTRL) {
 			int pop = e->pop;
+			if (vm_dbg) { char b[80], *pp = fmt_str(b, "   ctrl cf"); pp = fmt_dec(pp, pc); pp = fmt_str(pp, " name "); pp = fmt_dec(pp, e->name); pp = fmt_str(pp, active ? " act" : " off"); LOG(b); }
 			switch (e->name) {
 			case 10:                                                         /* JUMP */
 				if (!active) { while (pop--) active = sp ? stack[--sp] : 1; nxt = (int)e->addr; }
@@ -1517,7 +1508,7 @@ static void render_present(void)
 				sim_dump(nm, (u32)rtbs[k].px, rtbs[k].w * rtbs[k].h * 4);
 			}
 		}
-		if ((++n % 60) == 0 || n <= 8) {
+		if ((++n % 60) == 0 || n <= 8 || (n < 60 && n % 6 == 0)) {
 			char nm[32], *p = fmt_str(nm, "frame");
 			p = fmt_dec(p, (s32)n); fmt_str(p, ".rgba");
 			sim_dump(nm, (u32)rfb, FBW * FBH * 4);
