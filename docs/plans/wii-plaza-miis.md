@@ -205,3 +205,8 @@ entries at +8 of 0x5C bytes (0x807e38ac: `mulli 0x5c; addi 8`), 3000 of them (0x
 act.c act_ffl_odb). Harness with the synthetic database: "Mii database: Wii Miis 1", no assert,
 but frame 180 still has the same 37 draws. Next: check that FFL accepted it (break on the verify
 0x807e3aa8 and see its result) and whether the plaza takes database Miis at all.
+
+Checked: FFL accepts the generated database (verify 0x807e3aa8 returns 1, size 0x43840). The
+entry getters 0x807e38ac/0x807e38bc are only called inside FFL (0x807e3b20, 0x807e3c90,
+0x807e3e28): the plaza does not read database Miis directly. The plaza's Miis come from the
+topic data path; that is where local entries have to go in.
