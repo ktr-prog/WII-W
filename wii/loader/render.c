@@ -468,7 +468,7 @@ static void vm_run(struct vmstate *m, const struct shader *sh)
 					const float *src;
 					float tc[4], *dst;
 					u32 t;
-					if (f->inst < 0x10 || f->inst > 0x1F) continue;
+					if ((f->inst < 0x10 || f->inst > 0x1F) && f->inst != 0x0F) continue;   /* 0x0F: GATHER4 (approximated below) */
 					src = m->R[f->src & (NREG - 1)];
 					if (m->tx[f->res & 15] && m->tx[f->res & 15]->z) {                /* depth: full precision, nearest */
 						const struct tex *x = m->tx[f->res & 15];
@@ -484,6 +484,7 @@ static void vm_run(struct vmstate *m, const struct shader *sh)
 					}
 					t = m->tx[f->res & 15] ? tex_sample(m->tx[f->res & 15], f->ssel[0] < 4 ? src[f->ssel[0]] : 0, f->ssel[1] < 4 ? src[f->ssel[1]] : 0, m->twrap[f->res & 15]) : 0xFFFFFFFF;
 					tc[0] = (t >> 24) / 255.0f; tc[1] = ((t >> 16) & 255) / 255.0f; tc[2] = ((t >> 8) & 255) / 255.0f; tc[3] = (t & 255) / 255.0f;
+					if (f->inst == 0x0F) tc[1] = tc[2] = tc[3] = tc[0];                    /* GATHER4: the red of the 4 texels, here all the filtered one */
 					if (vm_dbg) { char b[120], *p = fmt_str(b, "   smp res "); const struct tex *x = m->tx[f->res & 15]; p = fmt_dec(p, f->res); p = fmt_str(p, " img "); p = fmt_hex(p, x ? x->key : 0, 8);
 						p = fmt_str(p, " "); p = fmt_dec(p, x ? (s32)x->w : 0); p = fmt_str(p, "x"); p = fmt_dec(p, x ? (s32)x->h : 0); p = fmt_str(p, " fmt "); p = fmt_hex(p, x ? x->fmt : 0, 3);
 						p = fmt_str(p, x && !x->bytes ? " RT" : ""); p = fmt_str(p, " uv "); p = fmt_dec(p, (s32)(src[f->ssel[0] & 3] * 1000)); p = fmt_str(p, ","); p = fmt_dec(p, (s32)(src[f->ssel[1] & 3] * 1000));
@@ -1385,7 +1386,7 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 	for (k = 0; k < (u32)d.ps->nfe; k++) {
 		const struct fetch *f = &d.ps->fe[k];
 		u32 r = f->res & 15, t = st.tex[r];
-		if (f->inst < 0x10 || f->inst > 0x1F || d.tx[r] || !t) continue;
+		if (((f->inst < 0x10 || f->inst > 0x1F) && f->inst != 0x0F) || d.tx[r] || !t) continue;
 		if (is_rt(*(u32 *)(t + 0x24)) && !rt_latest(*(u32 *)(t + 0x24))) continue;   /* a target never drawn: white */
 		d.tx[r] = tex_get(t);
 		if (d.tx[r] && !d.tx[r]->px) d.tx[r] = 0;
