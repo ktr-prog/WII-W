@@ -38,3 +38,13 @@ So the Miis are missing for lack of data, not because of the rewrite.
 3. Feed local Miis: build the holder's entries from `RFL_DB.dat` (the user's Wii Miis, already
    read for the Mii data elsewhere), with empty topic text, no network.
 4. Check the camera: the floor at the origin is at ndc y -2.3; the camera may follow the Mii crowd.
+
+## Account Mii from RFL_DB.dat (done, no Mii in the plaza yet)
+
+`act.c` answers `nn::act::GetMiiEx` with the first named Mii of `wiiu/RFL_DB.dat` on the SD
+card (the Wii's `shared2/menu/FaceLib/RFL_DB.dat`), converted from RFLCharData (0x4A bytes,
+big-endian bit fields) to FFLStoreData (0x60 bytes, version 3, little-endian bit fields,
+CRC16-CCITT at 0x5E). Harness with a synthetic database (one Mii "Testmii"): the menu calls
+GetMiiEx and gets the Mii, but frame 20 still has no Mii draws. Next: check whether FFL accepts the
+data (FFLiVerifyStoreData result / FFLInitCharModel calls) and which object would place the
+account Mii in the plaza.
