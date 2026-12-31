@@ -223,3 +223,11 @@ and passes the result to 0x80482ee4 -> 0x80482e80, which reads +0x10 of it: the 
 null (the Olive module's worker object was never set up because its library init is skipped or
 fails in the HLE). Next: find what that getter returns normally and where it is created (Olive
 init path), and whether a stub nn_olv init (success, no network) lets it be created.
+
+The object of the Olive update (0x8057b52c) is the topic data holder itself (vtables 0x80aa12a0 /
+0x80aa12c0, next to its name; harness object 0x92561048). Its getter (slot 0xc of the +8 base,
+0x8057afa8 -> 0x8057c4cc) returns holder+0x10, a worker that only the network path would create.
+No nn_olv function is called at all in the harness. Next: rather than run Olive, find the holder's
+entry list (fields after +0x14; its constructor 0x8057afb0 allocates 0x48 bytes and names itself
+via 0x80482b80 with the string at 0x80aa122c) and the reader that hands entries to the plaza;
+fill that list from RFL_DB.dat and keep the Olive update off.
