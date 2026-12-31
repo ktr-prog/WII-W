@@ -150,6 +150,36 @@ static void act_mii_load(void)
 	}
 	LOG("account Mii: RFL_DB.dat holds no Mii");
 }
+/* The Wii U Mii database (user/common/db/FFL_ODB.dat, 0x43840 bytes): "FFOC", a zero word,
+   3000 entries of 0x5C bytes (store data without its padding and CRC) from offset 8, and a
+   CRC16-CCITT over everything in the last two bytes (big-endian, the whole file then sums to 0).
+   Built from the Wii's RFL_DB.dat: every named Mii becomes an entry. */
+#define FFL_ODB_SIZE 0x43840
+static int act_ffl_odb(u8 *db)
+{
+	static u8 rfl[4 + 0x4A * 100] __attribute__((aligned(32)));
+	u32 size = 0, isdir = 0, k, j, n = 0;
+	struct fatfile ff;
+	u8 one[0x60];
+	if (fs_stat_path(RFL_PATH, &size, &isdir, &ff) != FS_OK || isdir || size < 4 + 0x4A) return 0;
+	if (size > sizeof rfl) size = sizeof rfl;
+	if (sim) { if (sim_call(1, RFL_PATH, 0, size, (u32)rfl, 0, 0) < (s32)size) return 0; }
+	else { u32 cc = 0, ci = 0; if (fat_read(&ff, 0, size, rfl, &cc, &ci) < (int)size) return 0; }
+	if (rfl[0] != 'R' || rfl[1] != 'N' || rfl[2] != 'O' || rfl[3] != 'D') return 0;
+	mset(db, 0, FFL_ODB_SIZE);
+	db[0] = 'F'; db[1] = 'F'; db[2] = 'O'; db[3] = 'C';
+	for (k = 0; 4 + (k + 1) * 0x4A <= size && n < 3000; k++) {
+		const u8 *r = rfl + 4 + k * 0x4A;
+		for (j = 0; j < 20 && !r[2 + j]; j++) ;
+		if (j == 20) continue;
+		rfl_to_ffl(r, one);
+		mcpy(db + 8 + n * 0x5C, one, 0x5C);
+		n++;
+	}
+	{ u16 c = ffl_crc16(db, FFL_ODB_SIZE - 2); db[FFL_ODB_SIZE - 2] = (u8)(c >> 8); db[FFL_ODB_SIZE - 1] = (u8)c; }
+	logf_("Mii database: Wii Miis", 0, 0, n, 2);
+	return (int)n;
+}
 H(act_Mii)
 {
 	UNUSED;

@@ -225,11 +225,25 @@ H(FSGetLastError) { UNUSED; return R(0); }
 H(FSGetLastErrorCodeForViewer) { UNUSED; return R(0); }
 H(FSGetVolumeState) { UNUSED; return R(1); }
 H(FSCancelAllCommands) { UNUSED; return 0; }
+static int act_ffl_odb(u8 *db);
 H(FSOpenFile)
 {
 	/* (client, block, path, mode, *handle, errMask) */
 	const char *mode = (const char *)a[3];
 	UNUSED;
+	{	/* the Wii U Mii database: made from the Wii's Mii database on first use */
+		static int odb_done;
+		const char *pa = (const char *)a[2];
+		u32 l = pa ? slen(pa) : 0;
+		if (!odb_done && l >= 11 && scmp(pa + l - 11, "FFL_ODB.dat") == 0) {
+			char mp[240];
+			odb_done = 1;
+			if (map_path(pa, mp, sizeof mp) && !ramf_find(mp)) {
+				struct ramf *r = ramf_create(mp);
+				if (r && ramf_reserve(r, 0x43840)) { if (act_ffl_odb(r->data)) r->size = 0x43840; }
+			}
+		}
+	}
 	if (mode && (mode[0] == 'w' || mode[0] == 'a' || (mode[0] && mode[1] == '+'))) {
 		char mp[240];
 		struct ramf *r;

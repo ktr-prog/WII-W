@@ -197,3 +197,11 @@ plaza takes local Miis from the database, generating `FFL_ODB.dat` from `RFL_DB.
 already converts one Mii) is the most direct way. The exact layout of FFL_ODB.dat (header
 "FFOC", entry size 0x5C or 0x60, count, CRC position) still has to be confirmed, e.g. from the
 code that reads it (search men.rpx for the "FFOC" magic / the file names at 0x80af1ee4).
+
+FFL_ODB.dat layout, read from the FFL code in men.rpx: magic "FFOC" checked at 0x807e3a8c,
+entries at +8 of 0x5C bytes (0x807e38ac: `mulli 0x5c; addi 8`), 3000 of them (0x807e3b04:
+`cmplwi 0xbb8`), and a CRC over the whole 0x43840 bytes that must come out 0 (0x807e3a80 ->
+0x807ead48). The loader now makes this file from RFL_DB.dat on first open (fs.c FSOpenFile,
+act.c act_ffl_odb). Harness with the synthetic database: "Mii database: Wii Miis 1", no assert,
+but frame 180 still has the same 37 draws. Next: check that FFL accepted it (break on the verify
+0x807e3aa8 and see its result) and whether the plaza takes database Miis at all.
