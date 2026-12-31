@@ -238,3 +238,11 @@ in the harness (Olive update off). Nothing in the plaza polls the holder; entrie
 to the plaza by the Olive path when topics arrive. Next: find that push (the code after a
 successful topic download that hands entries to the lounge, e.g. callers into 0x805a0000-0x805c0000
 from 0x8057xxxx) and call it with local entries built from RFL_DB.dat.
+
+Calls from 0x8058xxxx into the holder: 0x80583978 -> 0x805b6718 (count check: +0x30c * +0x330
+against +0x314 - 1), 0x80583db0 -> 0x805b6778 (constant 1200), 0x8058453c -> 0x805b6708 (+0x318
+minus 1), 0x8058ba90/0x8058bb30 -> 0x805b66cc (byte +0x334 of the holder's +0x2e8 object).
+The holder keeps Mii counts at +0x314/+0x318 (inc/dec helpers 0x805b66d8..0x805b6708). The code
+around 0x80583000-0x8058c000 is therefore probably the plaza Mii actor (cLoungeMii) and its
+manager. Next: find that class's name getter/vtable and its creator, and what it creates Miis
+from (where the 0x5C/0x60 Mii data comes in).
