@@ -1088,6 +1088,7 @@ struct drawctx {
 };
 
 static float vsC[256 * 4];
+static int vert_dbg;
 static void vertex(struct drawctx *d, u32 idx, struct vout *o)
 {
 	static struct vmstate m;
@@ -1106,6 +1107,18 @@ static void vertex(struct drawctx *d, u32 idx, struct vout *o)
 	m.C = vsC;
 	for (k = 0; k < 16; k++) { m.blk[k] = (const u32 *)st.vub[k]; m.blklen[k] = st.vubsz[k] / 4; }
 	m.exp_pos[3] = 1;
+	if (vert_dbg) {                                                      /* harness: first vertices of a traced draw */
+		static const char *nm[5] = { "  vR1", "  vR2", "  vR3", "  vR4", "  pos" };
+		float R4s[4][4]; int q, z;
+		for (q = 0; q < 4; q++) for (z = 0; z < 4; z++) R4s[q][z] = m.R[q + 1][z];
+		vm_run(&m, d->vs);
+		if (vert_dbg == 3) for (k = 0; k < d->nstr; k++) { char b[120], *p = fmt_str(b, "  str loc "); p = fmt_dec(p, d->str[k].loc); p = fmt_str(p, " buf "); p = fmt_dec(p, d->str[k].buf);
+			p = fmt_str(p, " gpr "); p = fmt_dec(p, d->str[k].gpr); p = fmt_str(p, " n "); p = fmt_dec(p, d->str[k].n); p = fmt_str(p, " off "); p = fmt_dec(p, (s32)d->str[k].off);
+			p = fmt_str(p, " code "); p = fmt_dec(p, (s32)d->str[k].code); p = fmt_str(p, " size "); p = fmt_dec(p, (s32)d->str[k].size); p = fmt_str(p, " stride "); p = fmt_dec(p, (s32)st.abstride[d->str[k].buf]); LOG(b); }
+		for (q = 0; q < 5; q++) { char b[140], *p = fmt_str(b, nm[q]); p = fmt_str(p, " #"); p = fmt_dec(p, (s32)idx);
+			for (z = 0; z < 4; z++) { p = fmt_str(p, " "); p = fmt_dec(p, (s32)((q < 4 ? R4s[q][z] : m.exp_pos[z]) * 1000)); } LOG(b); }
+		vert_dbg--;
+	} else
 	vm_run(&m, d->vs);
 	o->ok = m.exp_pos[3] > 1e-6f;
 	if (!o->ok) return;
@@ -1313,6 +1326,16 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 		}
 #undef DN
 		{ char b[48], *z = fmt_str(b, "  dump d"); fmt_dec(z, (s32)nd); LOG(b); }
+		for (j = -1; j < 16; j++) {                                     /* surfaces: colour buffer, then textures */
+			u32 t = j < 0 ? st.cb : st.tex[j]; const u32 *w; char b[160], *z;
+			if (!t) continue;
+			w = (const u32 *)t;
+			z = fmt_str(b, j < 0 ? "  surf cb" : "  surf t"); if (j >= 0) z = fmt_dec(z, j);
+			z = fmt_str(z, " "); z = fmt_dec(z, (s32)w[1]); z = fmt_str(z, "x"); z = fmt_dec(z, (s32)w[2]); z = fmt_str(z, " mips "); z = fmt_dec(z, (s32)w[4]);
+			z = fmt_str(z, " fmt "); z = fmt_hex(z, w[5], 3); z = fmt_str(z, " img "); z = fmt_hex(z, w[9], 8); z = fmt_str(z, " mip "); z = fmt_hex(z, w[11], 8);
+			z = fmt_str(z, " tile "); z = fmt_dec(z, (s32)w[12]); z = fmt_str(z, " view "); z = fmt_hex(z, w[0x80 / 4], 8); z = fmt_str(z, " "); z = fmt_hex(z, w[0x84 / 4], 8); z = fmt_str(z, " "); z = fmt_hex(z, w[0x88 / 4], 8);
+			LOG(b);
+		}
 		nd++;
 	}
 	if (sim && *(volatile u32 *)0x80003F14) return;                      /* harness: rendering off */
@@ -1368,8 +1391,14 @@ static void render_draw(u32 mode, u32 count, u32 itype, u32 indices, u32 first)
 	}
 	if (tex_gen == g0) break;
 	} if (tex_gen) for (k = 0; k < 16; k++) if (d.tx[k] && !d.tx[k]->px) d.tx[k] = 0; }
+	{	/* depth-based screen effects (fog, depth of field) composite over the scene; our depth and
+		   aliased pool targets make them cover it, so they are left out for now */
+		int dz = 0;
+		for (k = 0; k < 16; k++) if (st.tex[k] && is_depth(*(u32 *)(st.tex[k] + 0x24))) dz = 1;
+		if (dz && (st.colorctl[1] & 1)) { rskipped++; if (gx2_trace) LOG("  -> skipped: depth effect"); return; }
+	}
 	for (k = 0; k < 256 * 4; k++) psC[k] = uf(st.psc[k]);
-	frag_dbg = gx2_trace;
+	frag_dbg = gx2_trace; vert_dbg = gx2_trace ? 3 : 0;
 	d.blend = (st.colorctl[1] & 1) != 0;
 	d.bsrc = (int)st.blend[1]; d.bdst = (int)st.blend[2]; d.sep = (int)st.blend[4]; d.asrc = (int)st.blend[5]; d.adst = (int)st.blend[6];
 	d.ztest = (int)st.depth[0]; d.zwrite = (int)st.depth[1]; d.zfunc = (int)st.depth[2];

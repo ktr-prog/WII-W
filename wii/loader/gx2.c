@@ -352,7 +352,10 @@ H(GX2SetVertexUniformReg) { UNUSED; if (a[0] + a[1] <= 1024 && a[2]) mcpy(&st.vs
 H(GX2SetPixelUniformReg) { UNUSED; if (a[0] + a[1] <= 1024 && a[2]) mcpy(&st.psc[a[0]], (void *)a[2], a[1] * 4); return 0; }
 H(GX2SetVertexUniformBlock) { UNUSED; if (a[0] < 16) { st.vub[a[0]] = a[2]; st.vubsz[a[0]] = a[1]; } return 0; }
 H(GX2SetPixelUniformBlock) { UNUSED; if (a[0] < 16) { st.pub[a[0]] = a[2]; st.pubsz[a[0]] = a[1]; } return 0; }
-H(GX2SetPixelTexture) { UNUSED; if (a[1] < 16) st.tex[a[1]] = a[0]; return 0; }
+/* GX2 takes surface fields at bind time; agl changes its structs after binding (render buffers
+   are re-pointed per pass), so keep a copy of what was bound */
+static u32 tex_snap[16][0xA0 / 4] __attribute__((aligned(32))), cb_snap[0xA0 / 4] __attribute__((aligned(32)));
+H(GX2SetPixelTexture) { UNUSED; if (a[1] < 16) { if (a[0]) { mcpy(tex_snap[a[1]], (void *)a[0], 0x9C); st.tex[a[1]] = (u32)tex_snap[a[1]]; } else st.tex[a[1]] = 0; } return 0; }
 H(GX2SetPixelSampler) { UNUSED; if (a[1] < 16) st.samp[a[1]] = a[0]; return 0; }
 H(GX2SetAttribBuffer) { UNUSED; if (a[0] < 16) { st.absz[a[0]] = a[1]; st.abstride[a[0]] = a[2]; st.ab[a[0]] = a[3]; } return 0; }
 H(GX2SetBlendControl) { UNUSED; mcpy(st.blend, a, 32); return 0; }
@@ -363,7 +366,7 @@ H(GX2SetPolygonControl) { UNUSED; mcpy(st.polyctl, a, 32); return 0; }
 static void rt_note(u32 cb);
 static void depth_note(u32 img);
 H(GX2SetDepthBuffer) { UNUSED; if (a[0]) depth_note(*(u32 *)(a[0] + 0x24)); return 0; }
-H(GX2SetColorBuffer) { UNUSED; if (a[1] == 0) st.cb = a[0]; rt_note(a[0]); return 0; }
+H(GX2SetColorBuffer) { UNUSED; if (a[1] == 0) { if (a[0]) { mcpy(cb_snap, (void *)a[0], 0x9C); st.cb = (u32)cb_snap; } else st.cb = 0; } rt_note(a[0]); return 0; }
 H(GX2SetViewport) { u32 k; UNUSED; for (k = 0; k < 6; k++) st.viewport[k] = f2bits(f[k]); return 0; }
 H(GX2SetScissor) { UNUSED; mcpy(st.scissor, a, 16); return 0; }
 
