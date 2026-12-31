@@ -187,3 +187,13 @@ frame, ten times faster than with FULLCF.
   (0x80854a64 is a random number; 60..120 or 180..300 frames). 0x805b4cb4 uses it and calls
   0x8058d884(*(arg), 900): a timed request on another object; candidate for "show the next Mii".
   Follow 0x8058d884 and who calls 0x805b4cb4.
+
+## Another source: the Wii U Mii database
+
+The menu (static FFL in men.rpx) opens `user/common/db/FFL_ODB.dat` (the Mii Maker database),
+`FFL_ODB_OLD.dat` and `FFL_HDB.dat` under `wiiu/mlc01/sys/save/00000000/00000000/` (log lines
+157-161); none exists, the HLE makes empty RAM files. The user's dump has no such file. If the
+plaza takes local Miis from the database, generating `FFL_ODB.dat` from `RFL_DB.dat` (act.c
+already converts one Mii) is the most direct way. The exact layout of FFL_ODB.dat (header
+"FFOC", entry size 0x5C or 0x60, count, CRC position) still has to be confirmed, e.g. from the
+code that reads it (search men.rpx for the "FFOC" magic / the file names at 0x80af1ee4).
