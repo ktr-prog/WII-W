@@ -576,9 +576,10 @@ static u32 rgba(u32 r, u32 g, u32 b, u32 a) { return (r << 24) | (g << 16) | (b 
 static u32 c565(u32 c) { u32 r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31; return rgba(r * 255 / 31, g * 255 / 63, b * 255 / 31, 255); }
 
 /* GX tiled -> linear for the WIIT formats */
-static void decode_wiit(const u8 *p, u32 w, u32 h, u32 fmt, u32 flags, u32 *out)
+/* sh > 0: every (1 << sh)th pixel only, into a (w >> sh) x (h >> sh) picture */
+static void decode_wiit(const u8 *p, u32 w, u32 h, u32 fmt, u32 flags, u32 *out, u32 sh)
 {
-	u32 x, y;
+	u32 x, y, m = (1u << sh) - 1, ow = w >> sh, oh = h >> sh;
 	if (fmt == 14) {                                                         /* CMPR */
 		u32 W = (w + 7) & ~7u, tx, ty, s, k;
 		const u8 *b = p;
@@ -595,7 +596,7 @@ static void decode_wiit(const u8 *p, u32 w, u32 h, u32 fmt, u32 flags, u32 *out)
 			pal[2] |= 255; if (c0 > c1) pal[3] |= 255;
 			for (k = 0; k < 16; k++) {
 				u32 px = tx * 8 + (s & 1) * 4 + (k & 3), py = ty * 8 + (s >> 1) * 4 + (k >> 2);
-				if (px < w && py < h) out[py * w + px] = pal[(bits >> (30 - 2 * k)) & 3];
+				if (!(px & m) && !(py & m) && (px >> sh) < ow && (py >> sh) < oh) out[(py >> sh) * ow + (px >> sh)] = pal[(bits >> (30 - 2 * k)) & 3];
 			}
 		}
 		return;
@@ -603,8 +604,11 @@ static void decode_wiit(const u8 *p, u32 w, u32 h, u32 fmt, u32 flags, u32 *out)
 	{
 		u32 tw = (fmt == 1 || fmt == 2) ? 8 : 4, th = 4, bpp = (fmt == 1 || fmt == 2) ? 1 : (fmt == 6 ? 4 : 2);
 		u32 W = (w + tw - 1) / tw * tw;
-		for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
-			u32 tile = (y / th) * (W / tw) + x / tw, in = (y % th) * tw + x % tw, c;
+		u32 oy, ox;
+		for (oy = 0; oy < oh; oy++) for (ox = 0; ox < ow; ox++) {
+			u32 tile, in, c;
+			x = ox << sh; y = oy << sh;
+			tile = (y / th) * (W / tw) + x / tw; in = (y % th) * tw + x % tw;
 			if (fmt == 6) {                                                  /* RGBA8: AR block, GB block */
 				const u8 *t = p + tile * 64;
 				c = rgba(t[in * 2 + 1], t[32 + in * 2], t[32 + in * 2 + 1], t[in * 2]);
@@ -620,7 +624,7 @@ static void decode_wiit(const u8 *p, u32 w, u32 h, u32 fmt, u32 flags, u32 *out)
 				else if (v & 0x8000) c = rgba(((v >> 10) & 31) * 255 / 31, ((v >> 5) & 31) * 255 / 31, (v & 31) * 255 / 31, 255);
 				else c = rgba(((v >> 8) & 15) * 17, ((v >> 4) & 15) * 17, (v & 15) * 17, ((v >> 12) & 7) * 255 / 7);
 			}
-			out[y * w + x] = c;
+			out[oy * ow + ox] = c;
 		}
 	}
 }
@@ -697,7 +701,7 @@ static void bc_block(const u8 *b, u32 kind, u32 *out16)       /* kind: 1 BC1, 3 
    tileMode, swizzle, alignment, pitch, ...) @0, compSel @0x84 */
 static struct tex *tex_get(u32 t)
 {
-	u32 *s = (u32 *)t, w, h, fmt, img, k;
+	u32 *s = (u32 *)t, w, h, fmt, img, k, wsh = 0;
 	struct tex *e;
 	if (!t) return 0;
 	w = s[1]; h = s[2]; fmt = s[5]; img = s[9];
@@ -724,12 +728,17 @@ static struct tex *tex_get(u32 t)
 	}
 	for (k = 0; k < (u32)ntex; k++) if (texc[k].key == img && texc[k].fmt == fmt) return &texc[k];
 	if (ntex >= MAXTEX) tex_flush_all();
-	if (*(u32 *)img == 0x57494954) { w = *(u16 *)(img + 4); h = *(u16 *)(img + 6); }       /* "WIIT": our converted data */
+	if (*(u32 *)img == 0x57494954) {                                         /* "WIIT": our converted data */
+		u32 cap = (sim && (scene_big || bigmem)) ? 1024 * 1024 : 64 * 64;      /* Wii: at most 16 KB a texture (the picture is 160 wide) */
+		w = *(u16 *)(img + 4); h = *(u16 *)(img + 6);
+		while ((w >> wsh) * (h >> wsh) > cap && (w >> wsh) > 1 && (h >> wsh) > 1) wsh++;
+	}
 	else {                                                                   /* big GPU textures: sample a reduced copy */
 		u32 cap = (sim && (scene_big || bigmem)) ? 512 * 512 : 64 * 64;        /* Wii: the picture is 160 wide */
 		while (w * h > cap) { w = (w + 1) / 2; h = (h + 1) / 2; }
 	}
 	if (!(sim && (scene_big || bigmem)) && tex_budget > (512u << 10)) tex_budget = 512u << 10;
+	if (*(u32 *)img == 0x57494954) { w >>= wsh; h >>= wsh; }
 	if (tex_bytes + w * h * 4 > tex_budget) tex_flush_all();
 	e = &texc[ntex];
 	e->px = (u32 *)exph_alloc(heap_rt, w * h * 4, 32);
@@ -737,7 +746,7 @@ static struct tex *tex_get(u32 t)
 	ntex++;
 	e->key = img; e->w = w; e->h = h; e->fmt = fmt; e->bytes = w * h * 4; tex_bytes += e->bytes; e->z = 0; e->sw = 0;
 	if (*(u32 *)img == 0x57494954) {
-		decode_wiit((const u8 *)img + 32, w, h, *(u8 *)(img + 8), *(u8 *)(img + 9), e->px);
+		decode_wiit((const u8 *)img + 32, *(u16 *)(img + 4), *(u16 *)(img + 6), *(u8 *)(img + 8), *(u8 *)(img + 9), e->px, wsh);
 	} else {
 		u32 f = fmt & 0x3F, tile = s[12], swz = (s[13] >> 8) & 7, pitch = s[15], sw = s[1], sh = s[2], x, y;
 		u32 block = (f >= 0x31 && f <= 0x35), bpp;

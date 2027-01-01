@@ -270,6 +270,7 @@ H(GX2SwapScanBuffers)
 		char b[96], *p = fmt_str(b, "frame ");
 		p = fmt_dec(p, (s32)gx2_frames); p = fmt_str(p, ": draws "); p = fmt_dec(p, (s32)gx2_draws_frame);
 		p = fmt_str(p, " clears "); p = fmt_dec(p, (s32)gx2_clears);
+		p = fmt_str(p, " rt free "); p = fmt_dec(p, (s32)exph_free_total(heap_rt, 0));
 		LOG(b);
 	}
 	gx2_draws_frame = 0;
