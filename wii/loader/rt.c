@@ -112,7 +112,7 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
    heap (agl uses ~128 KB of it); MEM2: GroupScene, GroupRes, GroupGfx */
 #define SYS_SIZE   0x006C0000u
 #define SND_SIZE   0x00420000u
-#define MII_SIZE   0x00148000u      /* two full Mii slot heaps (PLAZA_MIIS), 211 empty ones of 1 KB, 192 KB FFL work heap */
+#define MII_SIZE   0x00118000u      /* two full Mii slot heaps (PLAZA_MIIS), 211 empty ones of 1 KB, 168 KB FFL work heap */
 #define SCENE_SIZE 0x01250000u
 #define RES_SIZE   0x00E40000u
 #define GFX_SIZE   0x01000000u
@@ -1413,7 +1413,7 @@ static const struct { u32 lr, min, div; } heap_fit[] = {
 	{ 0x804c6fac, 0x10000, 0 },     /* 8 MB */
 	{ 0x80617534, 0x30000, 0 },     /* 7 MB BootTexWorkHeap: holds the two shrunk boot image buffers */
 	{ 0x804e0b20, 0x8000, 0 },     /* 6.1 MB, holds the next one */
-	{ 0x804e0b60, 0x14000, 0 },    /* 6.1 MB; the plaza Mii list takes ~29 KB per Mii */
+	{ 0x804e0b60, 0xF000, 0 },     /* 6.1 MB; the plaza Mii list takes ~29 KB per Mii */
 	{ 0x8057b2f8, 0x10000, 0 },     /* 5 MB */
 	{ 0x8057b3bc, 0x10000, 0 },     /* 5 MB */
 	{ 0x8057b480, 0x10000, 0 },     /* 5 MB */
@@ -1422,7 +1422,7 @@ static const struct { u32 lr, min, div; } heap_fit[] = {
 	{ 0x8061d080, 0x4000, 0 },     /* 2 MB */
 	{ 0x80617664, 0x4000, 0 },     /* 1.65 MB */
 	{ 0x80575d90, 0x8000, 0 },     /* 1 MB x5 */
-	{ 0x80477644, 0x30000, 0 },    /* MiiWorkHeap 0.28 MB: an FFL model build takes 167 KB of it */
+	{ 0x80477644, 0x2A000, 0 },    /* MiiWorkHeap 0.28 MB: an FFL model build takes 163 KB of it */
 	{ 0x804b4028, 0x20000, 0 },     /* 0.93 MB, 70 KB used */
 	{ 0x80504fdc, 0x10000, 0 },     /* 0.5 MB cURL (no network) */
 	{ 0x805022b4, 0x10000, 0 },     /* 0.25 MB TestConnect (no network) */
