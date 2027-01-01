@@ -1,0 +1,41 @@
+"""PC preview from the measured original camera, lit with the original light map values
+(env.baglenv / env.bagllmap, see docs/plans/wii-native-plaza.md)."""
+import sys
+sys.path.insert(0, '/home/claude/wii-w/wii/tools')
+import numpy as np
+import plaza_preview as P
+from PIL import Image
+P.W, P.H = 640, 360
+models = {n: P.convert('/tmp/origmodel/%s.szs' % n, '/tmp/wplaza') for n in ("LoungeVR", "LoungeFloor")}
+view = P.look_at((0, 95.46, 216.12), (0, 16.8, 0), (0, 1, 0))
+proj = P.perspective(10.0, 16 / 9, 10, 100000)
+
+def nrm(v): v = np.asarray(v, float); return v / np.linalg.norm(v)
+# light map Field_Diff_00 (floor): (light colour * intensity, effect, pow, lut)
+FIELD = [((1.0, 1.0, 1.0), 1.0, nrm((0.5, -0.7071, -0.5)), 1.15, 0.344, "Lambert"),          # Field_DirLgt_00
+         ((0.5922, 0.8314, 1.0), 1.0, nrm((-0.6765, 0.291, 0.6765)), 1.0, 2.156, "Half"),     # Field_DirLgt_01
+         ((0.5294, 0.7451, 0.6706), 1.272, nrm((-0.8386, 0.4873, 0.2436)), 1.0, 1.0, "Lambert")]  # Field_DilLgt_02
+HEMI0 = ((0.6392,) * 3, (0.3843, 0.4392, 0.4745), nrm((0.04, 0.286, -0.272)), 0.962)          # HemisphereLight0
+
+def lightmap(n):
+    c = np.zeros((len(n), 3))
+    for col, inten, d, eff, pw, lut in FIELD:
+        x = n @ (-d)                                   # light travels along Direction
+        x = np.clip(x, 0, 1) if lut == "Lambert" else np.clip(x * 0.5 + 0.5, 0, 1)
+        c += np.outer(np.power(x, pw) * inten * eff, col)   # LUT curves in env.bagllmap are y = x
+    sky, gnd, d, eff = HEMI0
+    t = np.clip(n @ d * 0.5 + 0.5, 0, 1)[:, None]
+    c += (np.asarray(gnd) * (1 - t) + np.asarray(sky) * t) * eff
+    return c
+
+r = P.Raster((0.5, 0.5, 0.5))
+for name, lit in (("LoungeVR", False), ("LoungeFloor", True)):
+    shapes, texs = models[name]
+    for s in shapes:
+        s = dict(s)
+        if lit:
+            n = s["nrm"] / np.maximum(np.linalg.norm(s["nrm"], axis=1, keepdims=True), 1e-6)
+            s["col"] = np.c_[lightmap(n), np.ones(len(n))]
+        tex = texs[s["tex"]][1] if s["tex"] >= 0 else None
+        r.draw(s, tex, proj @ view, np.eye(4), unlit=True, zwrite=lit)
+Image.fromarray((np.clip(r.col, 0, 1) * 255).astype(np.uint8)).save(sys.argv[1])

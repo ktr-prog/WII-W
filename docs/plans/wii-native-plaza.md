@@ -107,5 +107,10 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   ambient (effect 1), Field_DirLgt_00 (Lambert, effect 1.15, pow 0.344), Field_DirLgt_01
   (Half-Lambert, effect 1.0, pow 2.156), Field_DilLgt_02 (Lambert, effect 1.0, pow 1.0),
   HemisphereLight0 (effect 0.962); rim: light Field_DirLgt_00, rim_effect 1.0, width 0.2,
-  angle 1.0, pow 2.0. The LUT curves (Lambert, Half-Lambert, MiiLUT02) are in the same file's
-  root object (curve data, still to decode) before the shading is applied.
+  angle 1.0, pow 2.0. The LUT curves are in the root object (parameter type 9, header u32 9,
+  u32 7, then points): Lambert, Half-Lambert and Hemisphere are all (0,0), (0.5,0.5), (1,1),
+  i.e. y = x; MiiLUT01/MiiLUT02 differ. Shading used in tools/plaza_measured_preview.py: per
+  light colour * intensity * effect * lut(x)^pow with x = max(N.L, 0) (Lambert) or
+  N.L * 0.5 + 0.5 (Half-Lambert), L = -Direction, plus the hemisphere light mixed by N.Dir. The
+  way effect/pow combine is read from the parameter names; the agl shader code is still to be
+  checked for it (rim light not applied yet).
