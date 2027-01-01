@@ -189,9 +189,13 @@ static void draw_model(struct model *m, int pass)
 			GX_LoadTexObj(&m->tex[s->tex], GX_TEXMAP0);
 			GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
 			GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
+			if (s->flags & 16)                           /* baked light / 2 in the vertex colour: x2 */
+				GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_2, GX_TRUE, GX_TEVPREV);
 		} else {
 			GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
 			GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+			if (s->flags & 16)
+				GX_SetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_2, GX_TRUE, GX_TEVPREV);
 		}
 		GX_SetBlendMode(bl ? GX_BM_BLEND : GX_BM_NONE, GX_BL_SRCALPHA, bl == 2 ? GX_BL_ONE : GX_BL_INVSRCALPHA, GX_LO_CLEAR);
 		GX_SetZMode(GX_TRUE, GX_LEQUAL, (s->flags & 4) ? GX_TRUE : GX_FALSE);
@@ -282,6 +286,7 @@ int rt_main(void)
 
 	have = load_model(&m_floor, "LoungeFloor");
 	load_model(&m_sky, "LoungeVR");
+	for (int k = 0; k < m_sky.ns; k++) m_sky.sh[k].flags &= ~4u;   /* sky as background (placement not measured) */
 	load_model(&m_cube0, "Cube00");
 
 	GX_SetNumChans(1);
@@ -320,8 +325,8 @@ int rt_main(void)
 			GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_NRM, GX_NRM_XYZ, GX_S8, 6);
 			GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
 			GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
-			/* unlit: texture x vertex colour. The floor's light map (Field_Diff_00) evaluates above 1
-			   for the floor normal, so it clamps to white; the gsys shader's colour math is not read yet */
+			/* texture x vertex colour; the vertex colour holds the original gsys_default lighting,
+			   baked per vertex by plaza_extract.py (tools/plaza_light.py) */
 			GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
 			set_model(view, 0, 0, 0, 0, 1.0f);
 			if (m_sky.ok) { GX_SetFog(GX_FOG_NONE, 0, 1, 0.1f, 1, (GXColor){ 0, 0, 0, 0 }); draw_model(&m_sky, 0); }

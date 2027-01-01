@@ -11,7 +11,10 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(__file__))
 from nintendo_fmt import Sarc, yaz0_decompress  # noqa: E402
+import bfres2wii  # noqa: E402
 from bfres2wii import convert  # noqa: E402
+import plaza_light  # noqa: E402
+bfres2wii.LIGHT = plaza_light.light   # the original gsys_default lighting, baked per vertex
 
 MODELS = ("LoungeFloor", "LoungeVR", "Cube00", "Cube01")
 

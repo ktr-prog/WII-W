@@ -169,3 +169,12 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   so the Env block is not measured; the overlay's gsys archive is stripped (tools/sharcstrip.py).
 - Zoom level at start: the camera controller constructor (0x805a6684) sets level 0 (intro) for
   both cameras (+0x2e8/+0x2ec); levels 1-4 are set later (writers of +0x2e8 not yet sorted out).
+
+- Lights of the shader (env.baglenvset, set type Standard, name "gsys_default"): Field_DirLgt_00
+  (light 0: white, dir (0.5, -0.7071, -0.5)), Field_DirLgt_01 (light 1: (0.5922, 0.8314, 1), dir
+  (-0.6765, 0.291, 0.6765)), HemisphereLight0 (sky 0.6392, ground (0.3843, 0.4392, 0.4745), dir
+  (0.04, 0.286, -0.272)), Field_Fog_00 (2160..2610, white), Field_Fog_01 (height fog, not applied).
+  No AmbientLight in the set (taken as 0). Hemisphere direction normalised and halved (not yet
+  verified). Implemented in tools/plaza_light.py; the preview lights per vertex with it and
+  plaza_extract.py bakes it into the Wii vertex colours at half scale (TEV x2, WMD2 flag bit 4).
+- Sky (LoungeVR) placement relative to the camera: not measured; drawn as background.

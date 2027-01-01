@@ -5,7 +5,7 @@ Usage: bfres2wii.py MODEL.szs OUTDIR [--preview out.png]
 
 Writes OUTDIR/<name>.wmdl: header "WMD2", u32 shape count, u32 texture count, then per shape
 (u32 vertex count, u32 index count, u32 texture index, f32 bbox[6], u32 material flags: bits 0-1
-blend 0 none / 1 alpha / 2 additive, bit 2 z write, bit 3 translucent) followed by the data:
+blend 0 none / 1 alpha / 2 additive, bit 2 z write, bit 3 translucent, bit 4 vertex colour holds baked light / 2) followed by the data:
 positions f32 x3, normals s8 x3 (+pad), colour RGBA8, uv f32 x2 per vertex; u16 indices
 (triangles).
 Textures go to OUTDIR/<name>_<i>.wtex in the runtime's WIIT format (wiitex.py), RGB565 or
@@ -217,6 +217,9 @@ def material_albedo(d, mat_off, _unused):
     return names[0] if names else None
 
 
+LIGHT = None   # optional: normals (N x 3) -> light factor (N x 3), baked into the vertex colours at half scale
+
+
 PARAM_SIZE = {4: 4, 12: 4, 13: 8, 14: 12, 15: 16, 30: 24}
 
 
@@ -304,7 +307,12 @@ def convert(path, outdir, preview=None):
         out.append(struct.pack(">IIi6fI", len(p), len(s["idx"]), s["tex"], *bb, flags))
         n = np.clip(np.round(s["nrm"] * 64), -64, 64).astype(np.int8)        # GX S8 normals: 6 fraction bits
         n4 = np.zeros((len(p), 4), np.int8); n4[:, :3] = n
-        col = np.clip(np.round(s["col"] * 255), 0, 255).astype(np.uint8)
+        c = np.array(s["col"], float)
+        if LIGHT is not None:                          # baked light at half scale: the runtime doubles it
+            c[:, :3] = c[:, :3] * LIGHT(s["nrm"]) * 0.5
+            flags |= 16
+            out[-1] = struct.pack(">IIi6fI", len(p), len(s["idx"]), s["tex"], *bb, flags)
+        col = np.clip(np.round(c * 255), 0, 255).astype(np.uint8)
         out += [p.tobytes(), n4.tobytes(), col.tobytes(), uv.astype(">f4").tobytes(), s["idx"].astype(">u2").tobytes()]
         pad = (-sum(len(x) for x in out)) & 31
         out.append(bytes(pad))
