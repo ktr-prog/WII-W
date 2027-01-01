@@ -292,3 +292,16 @@ actor's code around 0x8058f000. Next: the function containing 0x8058fcf0 (model 
   0x80872290/0x80872314); the surface calculation at 0x807ee590 happens there. So the 213 plaza
   Mii slots exist; next: find the function that loads store data into a slot and builds its model
   (writers of the slot's 0x60 data / callers of the FFL char model init), then feed it RFL_DB Miis.
+
+## Injection point candidates (2027-01-01)
+
+- Slot model creation: 0x804758d8 (makes a 0x21c object and the FFL model via 0x80872ce0 /
+  0x80872b98), called only from the slot fill 0x80475fb4 (0x80476124/0x80476174).
+- 0x80475fb4 is called from 0x804dcb38 ("set Mii"): copies 0x60 bytes of store data from its r5
+  (or a default at 0x80a8e428 when none) into a request and fills a slot of the manager *r6.
+- 0x804dcb38 never runs in the harness. Callers: 0x804dff34 (in 0x804dff04: object r31 with a
+  busy byte +5, manager at +0x40) and 0x804e13f4 (object r28: +8 count, +0xc array of 0x64-byte
+  entries, +0x48 slot, +0x54 manager; r5 = store data). The 0x64-byte entry list looks like the
+  plaza's Mii list (0x60 store data + 4).
+- Next: find the functions containing 0x804dff34 and 0x804e13f4, their objects and callers, and
+  call one of them (thunk, like plaza_start) with store data from RFL_DB.dat (act.c rfl_to_ffl).
