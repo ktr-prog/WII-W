@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""PC preview of the Wii-native plaza scene: renders the converted models (bfres2wii.py) with the
+same camera and scene layout as wii/plaza, to a PNG. A progress picture, not the Wii's output.
+
+Usage: plaza_preview.py SRCDIR OUTDIR out.png   (SRCDIR: the original Common/Model *.szs)"""
+import os
+import sys
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, os.path.dirname(__file__))
+from bfres2wii import convert  # noqa: E402
+
+W, H = 640, 480
+
+
+def look_at(p, t, u):
+    p, t, u = map(np.asarray, (p, t, u))
+    z = p - t; z = z / np.linalg.norm(z)
+    x = np.cross(u, z); x = x / np.linalg.norm(x)
+    y = np.cross(z, x)
+    m = np.eye(4); m[0, :3], m[1, :3], m[2, :3] = x, y, z
+    m[:3, 3] = -m[:3, :3] @ p
+    return m
+
+
+def perspective(fovy, aspect, n, f):
+    c = 1 / np.tan(np.radians(fovy) / 2)
+    m = np.zeros((4, 4)); m[0, 0] = c / aspect; m[1, 1] = c
+    m[2, 2] = (f + n) / (n - f); m[2, 3] = 2 * f * n / (n - f); m[3, 2] = -1
+    return m
+
+
+def model_mtx(tx=0, ty=0, tz=0, ry=0, s=1.0):
+    c, si = np.cos(ry), np.sin(ry)
+    m = np.eye(4); m[0, 0], m[0, 2], m[2, 0], m[2, 2] = c * s, si * s, -si * s, c * s; m[1, 1] = s
+    m[:3, 3] = (tx, ty, tz)
+    return m
+
+
+class Raster:
+    def __init__(self, bg):
+        self.col = np.zeros((H, W, 3), np.float32); self.col[:] = bg
+        self.z = np.full((H, W), np.inf, np.float32)
+
+    def draw(self, shape, tex, mvp, model, light=(0.3, 0.8, 0.5), unlit=False, zwrite=True, alpha_blend=False):
+        p = np.c_[shape["pos"], np.ones(len(shape["pos"]))] @ mvp.T
+        nrm = shape["nrm"] @ model[:3, :3].T
+        ln = np.asarray(light) / np.linalg.norm(light)
+        shade = np.clip(nrm @ ln, 0, 1) * 0.6 + 0.5 if not unlit else np.ones(len(p))
+        uv = shape["uv"]
+        idx = shape["idx"].reshape(-1, 3)
+        th, tw = (tex.shape[:2] if tex is not None else (1, 1))
+        for tri in idx:
+            v = p[tri]
+            if (v[:, 3] <= 1e-3).any():
+                continue
+            ndc = v[:, :3] / v[:, 3:4]
+            sx = (ndc[:, 0] * 0.5 + 0.5) * W; sy = (0.5 - ndc[:, 1] * 0.5) * H
+            x0, x1 = int(max(0, np.floor(sx.min()))), int(min(W - 1, np.ceil(sx.max())))
+            y0, y1 = int(max(0, np.floor(sy.min()))), int(min(H - 1, np.ceil(sy.max())))
+            if x0 > x1 or y0 > y1:
+                continue
+            xs, ys = np.meshgrid(np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5)
+            d = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (sy[1] - sy[0])
+            if abs(d) < 1e-9:
+                continue
+            w1 = ((xs - sx[0]) * (sy[2] - sy[0]) - (sx[2] - sx[0]) * (ys - sy[0])) / d
+            w2 = ((sx[1] - sx[0]) * (ys - sy[0]) - (xs - sx[0]) * (sy[1] - sy[0])) / d
+            w0 = 1 - w1 - w2
+            m = (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
+            if not m.any():
+                continue
+            iw = 1 / v[:, 3]
+            den = w0 * iw[0] + w1 * iw[1] + w2 * iw[2]
+            z = (w0 * ndc[0, 2] + w1 * ndc[1, 2] + w2 * ndc[2, 2])
+            zb = self.z[y0:y1 + 1, x0:x1 + 1]
+            m &= z < zb
+            if not m.any():
+                continue
+            def interp(a):
+                return (w0[..., None] * a[0] * iw[0] + w1[..., None] * a[1] * iw[1] + w2[..., None] * a[2] * iw[2]) / den[..., None]
+            if tex is not None:
+                t = interp(uv[tri])
+                tu = (np.mod(t[..., 0], 1) * tw).astype(int).clip(0, tw - 1)
+                tv = (np.mod(t[..., 1], 1) * th).astype(int).clip(0, th - 1)
+                c = tex[tv, tu].astype(np.float32) / 255
+            else:
+                c = np.ones(m.shape + (4,), np.float32)
+            s = interp(shade[tri][:, None])[..., 0]
+            rgb = c[..., :3] * s[..., None]
+            cb = self.col[y0:y1 + 1, x0:x1 + 1]
+            if alpha_blend:
+                a = c[..., 3:4]
+                m &= c[..., 3] > 0.02
+                cb[m] = (rgb * a + cb * (1 - a))[m]
+            else:
+                m &= c[..., 3] > 0.5
+                cb[m] = rgb[m]
+            if zwrite:
+                zb[m] = z[m]
+
+
+def main(src, outdir, png):
+    models = {}
+    for n in ("LoungeVR", "LoungeFloor", "Cube00", "Cube01"):
+        models[n] = convert(os.path.join(src, n + ".szs"), outdir)
+    view = look_at((0, 380, 820), (0, 30, 0), (0, 1, 0))
+    proj = perspective(45, W / H, 10, 5000)
+    r = Raster((0.78, 0.71, 0.78))
+
+    def draw(name, model, **kw):
+        shapes, texs = models[name]
+        for s in shapes:
+            if s["name"].startswith(("shadow", "caustics")):
+                continue
+            tex = texs[s["tex"]][1] if s["tex"] >= 0 else None
+            r.draw(s, tex, proj @ view @ model, model, **kw)
+
+    draw("LoungeVR", model_mtx(s=1.0), unlit=True, zwrite=False)
+    draw("LoungeFloor", model_mtx())
+    for i, (x, z, ry) in enumerate([(-220, -120, 0.4), (-60, -200, 0.1), (110, -160, -0.2), (250, -60, -0.5),
+                                     (-280, 80, 0.7), (180, 120, -0.6)]):
+        draw("Cube01" if i % 3 == 0 else "Cube00", model_mtx(x, 24, z, ry, 1.6))
+    img = Image.fromarray((np.clip(r.col, 0, 1) * 255).astype(np.uint8))
+    img.save(png)
+    print("wrote", png)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2], sys.argv[3])

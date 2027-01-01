@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Wii U BFRES (v3) models -> simple files for the Wii-native plaza (wii/plaza).
+
+Usage: bfres2wii.py MODEL.szs OUTDIR [--preview out.png]
+
+Writes OUTDIR/<name>.wmdl: header "WMDL", u32 shape count, u32 texture count, then per shape
+(u32 vertex count, u32 index count, u32 texture index, f32 bbox[6]) followed by the data:
+positions f32 x3, normals s8 x3 (+pad), uv f32 x2 per vertex; u16 indices (triangles).
+Textures go to OUTDIR/<name>_<i>.wtex in the runtime's WIIT format (wiitex.py), RGB565 or
+RGB5A3, at most 256x256. Only the model's own data: Nintendo content stays on the user's SD card.
+"""
+import os
+import struct
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(__file__))
+from nintendo_fmt import Sarc, yaz0_decompress  # noqa: E402
+import gx2tex  # noqa: E402
+import wiitex  # noqa: E402
+
+
+def u32(d, o): return struct.unpack_from(">I", d, o)[0]
+def s32(d, o): return struct.unpack_from(">i", d, o)[0]
+def u16(d, o): return struct.unpack_from(">H", d, o)[0]
+def rel(d, o):
+    v = s32(d, o)
+    return o + v if v else 0
+def cstr(d, o):
+    e = d.index(b"\0", o)
+    return d[o:e].decode("ascii", "replace")
+
+
+def group(d, o):
+    """BFRES index group at o -> list of (name, data offset)"""
+    if not o:
+        return []
+    n = s32(d, o + 4)
+    out = []
+    for i in range(1, n + 1):
+        e = o + 8 + 16 * i
+        out.append((cstr(d, rel(d, e + 8)), rel(d, e + 12)))
+    return out
+
+
+GX2_ATTR = {   # format -> (numpy dtype, count, normalise divisor)
+    0x811: ("f4", 3, None), 0x80d: ("f4", 2, None), 0x813: ("f4", 4, None), 0x806: ("f4", 1, None),
+    0x80f: ("f2", 4, None), 0x808: ("f2", 2, None),
+    0x20a: ("i1", 4, 127.0), 0x204: ("i1", 2, 127.0), 0x00a: ("u1", 4, 255.0), 0x004: ("u1", 2, 255.0),
+    0x007: ("u2", 2, 65535.0), 0x207: ("i2", 2, 32767.0),
+}
+
+
+def attr_values(d, buf_data, stride, off, fmt, n):
+    if fmt == 0x20b:                                  # snorm 10_10_10_2 (normals)
+        w = np.frombuffer(bytes(buf_data), ">u4", count=n, offset=off) if stride == 4 else \
+            np.array([struct.unpack_from(">I", buf_data, off + i * stride)[0] for i in range(n)], np.uint32)
+        def f(sh):
+            v = ((w >> sh) & 0x3ff).astype(np.int32)
+            v = np.where(v >= 512, v - 1024, v)
+            return v / 511.0
+        return np.stack([f(0), f(10), f(20)], -1)
+    dt, cnt, div = GX2_ATTR[fmt]
+    dt = np.dtype(">" + dt) if dt[1] != "1" else np.dtype(dt)
+    out = np.zeros((n, cnt), np.float32)
+    for i in range(n):
+        out[i] = np.frombuffer(buf_data, dt, count=cnt, offset=off + i * stride)
+    if div:
+        out = np.maximum(out / div, -1.0)
+    return out
+
+
+def parse_fvtx(d, o):
+    nattr, nbuf = d[o + 4], d[o + 5]
+    nvert = u32(d, o + 8)
+    aoff, boff = rel(d, o + 0x10), rel(d, o + 0x18)
+    bufs = []
+    for b in range(nbuf):
+        e = boff + 0x18 * b
+        size, stride = u32(d, e + 4), u16(d, e + 0xC)
+        data = d[rel(d, e + 0x14):rel(d, e + 0x14) + size]
+        bufs.append((data, stride))
+    attrs = {}
+    for a in range(nattr):
+        e = aoff + 12 * a
+        name = cstr(d, rel(d, e))
+        bi, boffs, fmt = d[e + 4], u16(d, e + 6), u32(d, e + 8)
+        data, stride = bufs[bi]
+        try:
+            attrs[name] = attr_values(d, data, stride, boffs, fmt, nvert)
+        except KeyError:
+            pass
+    return nvert, attrs
+
+
+def parse_fshp(d, o):
+    name = cstr(d, rel(d, o + 4))
+    mat = u16(d, o + 0xE)
+    fvtx = rel(d, o + 0x20)
+    lod = rel(d, o + 0x24)
+    prim, ifmt, npt = u32(d, lod), u32(d, lod + 4), u32(d, lod + 8)
+    ib = rel(d, lod + 0x14)
+    first = u32(d, lod + 0x18)
+    isize = u32(d, ib + 4)
+    idata = d[rel(d, ib + 0x14):rel(d, ib + 0x14) + isize]
+    dt = {0: "<u2", 1: "<u4", 4: ">u2", 9: ">u4"}[ifmt]   # GX2_INDEX_FORMAT_U16_LE/U32_LE/U16/U32
+    idx = np.frombuffer(idata, dt, count=npt).astype(np.int64)
+    idx = idx + first
+    if prim == 0x06:           # triangle strip -> list
+        tri = []
+        for i in range(len(idx) - 2):
+            a, b, c = idx[i], idx[i + 1], idx[i + 2]
+            tri += [a, b, c] if i % 2 == 0 else [b, a, c]
+        idx = np.array(tri)
+    return name, mat, fvtx, idx
+
+
+GX2_TEX = {0x1a: 9, 0x41a: 9, 0x31: 12, 0x431: 12, 0x32: 13, 0x432: 13, 0x33: 14, 0x433: 14,
+           0x34: 15, 0x234: 15, 0x35: 17, 0x235: 17, 0x01: 0, 0x07: 3, 0x08: 5}
+
+
+def parse_ftex(d, o):
+    w, h, fmt = u32(d, o + 8), u32(d, o + 12), u32(d, o + 0x18)
+    size, tile, swz = u32(d, o + 0x24), u32(d, o + 0x34), u32(d, o + 0x38)
+    name = cstr(d, rel(d, o + 0xA8))
+    data = d[rel(d, o + 0xB0):rel(d, o + 0xB0) + size]
+    if fmt not in GX2_TEX:
+        return name, None
+    img = gx2tex.decode(bytes(data), w, h, GX2_TEX[fmt], tile, swz)
+    if fmt in (0x235,):        # BC5 snorm normal map: not used here
+        return name, None
+    return name, img
+
+
+def material_albedo(d, mat_off, _unused):
+    """texture bound to the material's albedo sampler (_a0), else its first texture.
+    FMAT v3: +0x10 u8 texture ref count, +0x28 texture refs (name, FTEX), +0x30 sampler group"""
+    nref = d[mat_off + 0x10]
+    refs = rel(d, mat_off + 0x28)
+    names = [cstr(d, rel(d, refs + 8 * i)) for i in range(nref)]
+    order = [n for n, _ in group(d, rel(d, mat_off + 0x30))]
+    if "_a0" in order and order.index("_a0") < len(names):
+        return names[order.index("_a0")]
+    return names[0] if names else None
+
+
+def convert(path, outdir, preview=None):
+    raw = open(path, "rb").read()
+    d = yaz0_decompress(raw) if raw[:4] == b"Yaz0" else raw
+    if d[:4] == b"SARC":
+        d = next(f[1] for f in Sarc(d).files if f[0] and f[0].endswith(".bfres"))
+    d = bytes(d)
+    base = os.path.splitext(os.path.basename(path))[0]
+    os.makedirs(outdir, exist_ok=True)
+    models = group(d, rel(d, 0x20))
+    textures = group(d, rel(d, 0x24))
+    tex_imgs, tex_index = [], {}
+    for name, off in textures:
+        n, img = parse_ftex(d, off)
+        if img is None:
+            continue
+        tex_index[n] = len(tex_imgs)
+        tex_imgs.append((n, img))
+    shapes = []
+    for mname, mo in models:
+        fvtx_arr = rel(d, mo + 0x10)
+        mats = group(d, rel(d, mo + 0x18))
+        for sname, so in group(d, rel(d, mo + 0x14)):
+            _, mat, fvtx, idx = parse_fshp(d, so)
+            nvert, attrs = parse_fvtx(d, fvtx)
+            if "_p0" not in attrs:
+                continue
+            tname = material_albedo(d, mats[mat][1], None) if mat < len(mats) else None
+            shapes.append({
+                "name": sname, "pos": attrs["_p0"][:, :3], "nrm": attrs.get("_n0", np.zeros((nvert, 3)))[:, :3],
+                "uv": attrs.get("_u0", np.zeros((nvert, 2)))[:, :2], "idx": idx, "tex": tex_index.get(tname, -1),
+                "texname": tname,
+            })
+    out = [b"WMDL", struct.pack(">II", len(shapes), len(tex_imgs))]
+    for s in shapes:
+        p = s["pos"].astype(">f4")
+        bb = list(p.min(0)) + list(p.max(0))
+        out.append(struct.pack(">IIi6f", len(p), len(s["idx"]), s["tex"], *bb))
+        n = np.clip(np.round(s["nrm"] * 127), -127, 127).astype(np.int8)
+        n4 = np.zeros((len(p), 4), np.int8); n4[:, :3] = n
+        out += [p.tobytes(), n4.tobytes(), s["uv"].astype(">f4").tobytes(), s["idx"].astype(">u2").tobytes()]
+        pad = (-sum(len(x) for x in out)) & 31
+        out.append(bytes(pad))
+    open(os.path.join(outdir, base + ".wmdl"), "wb").write(b"".join(out))
+    for i, (n, img) in enumerate(tex_imgs):
+        h, w = img.shape[:2]
+        while w * h > 256 * 256:
+            img = img[::2, ::2]; h, w = img.shape[:2]
+        fmt = wiitex.GX_RGB5A3 if (img[..., 3] < 250).any() else wiitex.GX_RGB565
+        data = wiitex.encode(img, fmt)
+        open(os.path.join(outdir, "%s_%d.wtex" % (base, i)), "wb").write(wiitex.header(w, h, fmt, len(data)) + data)
+    for s in shapes:
+        print("  shape %-24s %5d verts %5d tris tex %-12s bbox %s" % (
+            s["name"], len(s["pos"]), len(s["idx"]) // 3, s["texname"],
+            " ".join("%.0f" % v for v in list(s["pos"].min(0)) + list(s["pos"].max(0)))))
+    return shapes, tex_imgs
+
+
+if __name__ == "__main__":
+    convert(sys.argv[1], sys.argv[2])
