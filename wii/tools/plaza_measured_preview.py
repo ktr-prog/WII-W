@@ -6,7 +6,7 @@ import numpy as np
 import plaza_preview as P
 from PIL import Image
 P.W, P.H = 640, 360
-models = {n: P.convert('/tmp/origmodel/%s.szs' % n, '/tmp/wplaza') for n in ("LoungeVR", "LoungeFloor")}
+models = {n: P.convert('/tmp/origmodel/%s.szs' % n, '/tmp/wplaza') for n in ("LoungeVR", "LoungeFloor", "Cube00")}
 view = P.look_at((0, 95.46, 216.12), (0, 16.8, 0), (0, 1, 0))
 proj = P.perspective(10.0, 16 / 9, 10, 100000)
 
@@ -38,4 +38,16 @@ for name, lit in (("LoungeVR", False), ("LoungeFloor", True)):
             s["col"] = np.c_[lightmap(n), np.ones(len(n))]
         tex = texs[s["tex"]][1] if s["tex"] >= 0 else None
         r.draw(s, tex, proj @ view, np.eye(4), unlit=True, zwrite=lit)
+# cube slots: diorama controller +0x330, 11 x vec3, read by 0x805ac668 for LoungeCube (measured)
+SLOTS = [(0, 0, 0), (-45.965, 0, 174.651), (-129.570, 0, 131.634), (-189.733, 0, -9.420),
+         (-129.570, 0, -131.634), (-45.965, 0, -174.651), (45.965, 0, -174.651), (129.570, 0, -131.634),
+         (189.733, 0, -9.420), (129.570, 0, 131.634), (45.965, 0, 174.651)]
+shapes, texs = models["Cube00"]
+for x, y, z in SLOTS:                      # rotation and float height: not measured yet (identity, y as measured)
+    m = P.model_mtx(x, y, z, 0.0, 1.0)
+    for s in shapes:
+        if s["name"].startswith(("shadow", "caustics")):
+            continue
+        tex = texs[s["tex"]][1] if s["tex"] >= 0 else None
+        r.draw(s, tex, proj @ view @ m, m, alpha_blend=True)
 Image.fromarray((np.clip(r.col, 0, 1) * 255).astype(np.uint8)).save(sys.argv[1])

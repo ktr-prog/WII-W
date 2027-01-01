@@ -81,6 +81,12 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   with titles supplied. 12 LoungeMii actors (vtable 0x80aa20cc): the one with a Mii (from
   RFL_DB.dat) appears at (264.04, 0, -420.0), scale 1, and walks to (245.89, 0, -187.11)
   (vtable word + 0x290); the other 11 have no Mii and stay at the origin.
+- Cube slots (measured): diorama controller +0x330 holds 11 positions (count at +0x438), read by
+  0x805ac668 when a LoungeCube is placed (0x8057e2d4): slot 0 (0, 0, 0), slots 1-10 on a ring of
+  radius 180.6: (-45.965, 0, +-174.651), (-129.570, 0, +-131.634), (-189.733, 0, -9.420),
+  (45.965, 0, +-174.651), (129.570, 0, +-131.634), (189.733, 0, -9.420). A second table at +0x43c
+  has the same x with z - 80. The measured final camera (target (0, 16.8, 0), distance 230)
+  looks at the centre cube (slot 0). Cube rotation and height above the floor: not measured yet.
 - Harness switches for measuring: NOPLAZACAM (original camera), NOBLOCKWIN, NOASSERT (menu
   asserts return).
 - Environment data: Common/Env/Men.szs -> Env.genvb (AAMP v1: env.baglenv, env.bagllmap,
