@@ -55,7 +55,16 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   (target y 438.9, pitch -19.2 deg, distance 1560). It interpolates towards a closer pose; in the
   harness it was still moving when the scene stopped (last: position (0, 242.878, 743.641), target
   (0, 180.662, 0)), so the final pose is not measured yet.
-- Projection: fovy 11.94 deg (focal 9.562), aspect 1.778, near 10, far 100000.
+- Projection: fovy 11.94 deg (focal 9.562) during the intro, aspect 1.778, near 10, far 100000.
+- Camera presets: 6 floats (x, target y, pitch deg (down), ?, distance, fovy deg). The intro entry
+  (0, 438.9, -19.2, 0, 1560, 15) is copied to 0x80b65078 at startup (0x8059e15c). With the
+  launcher's plaza path running (harness NOBLOCKWIN + NOASSERT, title icons reported ready) the
+  camera settles after ~85 updates on the entry at 0x80aa36e0: (0, 16.8, 20, 0.03, 230, 10).
+  Measured final look-at: position (0, 95.46, 216.12), target (0, 16.8, 0), up (0, 1, 0)
+  = target + 230 * (0, sin 20, cos 20). fovy 10 deg (table; 11.94 measured mid-interpolation
+  between 15 and 10).
+  Other entries in the table (0x80aa3698: 40, 14, 30, 0, 1950, 10; 0x80aa36b0: -10, 7, 23, 0.025,
+  1400, 10; 0x80aa36c8: 0, 18, 22.5, 0.02, 600, 10) belong to other zoom levels/scenes (to check).
 - Floor model world matrix: identity (floor at y = 0, radius 500).
 - The scene stops after ~23 frames because the menu status bit 2 ("blocking window pending",
   0x80462704, from a launcher applet/dialog) makes the scene task pause its children (0x80481ac4).

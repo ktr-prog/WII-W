@@ -1920,6 +1920,10 @@ int rt_main(void)
 	}
 	if (sim && *(volatile u32 *)0x80003F60 && *(u32 *)0x80481abc == 0x41820028) {   /* harness NOBLOCKWIN: the scene keeps its */
 		*(u32 *)0x80481abc = 0x48000028; flush_range(0x80481abc, 4); icache_range(0x80481abc, 4);   /* children running while the */
+		if (*(u32 *)0x806411cc == 0x7c0802a6) {          /* launcher's "title icons ready?" (0x806411cc) asks the removed */
+			*(u32 *)0x806411cc = 0x38600001; *(u32 *)0x806411d0 = 0x4e800020;   /* app grid's texture creator: ready */
+			flush_range(0x806411cc, 8); icache_range(0x806411cc, 8);
+		}
 	}                                                                                        /* launcher waits for its window */
 	if (!(sim && *(volatile u32 *)0x80003F28)) plaza_only();
 	if (sim && *(volatile u32 *)0x80003F30 && *(u32 *)0x805a5c8c == 0x880302e4) {   /* harness FORCEACT: lounge actors count as started */
