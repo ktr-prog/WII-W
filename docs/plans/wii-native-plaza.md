@@ -147,3 +147,25 @@ readable source; it is a reference for logic, not code to compile for the Wii.
 - Open: how the gsys shader combines albedo, emission, light map and transparency. Applying them by
   their names overexposed the floor, so the preview uses only render state, texture SRT and fog until
   the shader binary (Env/shader archive) is read.
+
+### Model shader (2027-01-02)
+- The materials name the shader archive "barista_uber" / "barista_uber_xlu" (FMAT +0x24), but no such
+  archive is in the dump: the menu loads only SeadResource/GSysRoot/gsys_model_shader_cafe.szs, which
+  holds gsys_system.sharcfb (programs gsys_default (entries 0/1), gsys_gbuffer (432 variations),
+  gsys_z_only, gsys_motion_blur, gsys_hide, gsys_velocity_map, gsys_outline, gsys_dilate,
+  gsys_reflection). None of its uniforms are albedo_tex_color, emission_* or transparency: those
+  barista parameters are not read by any shader the menu has.
+- gsys_default pixel shader (entry 1, decoded with tools/r600.py; uniform offsets from its
+  GX2PixelShader header): n = normalize(normal);
+  c = albedoTex.rgb * (cLightAmbColor + lerp(cLightHemiGroundColor, cLightHemiSkyColor,
+      dot(n, cLightHemiDir) + 0.5) + sat(-dot(n, cLightDir0)) * cLightColor0
+      + sat(-dot(n, cLightDir1)) * cLightColor1);
+  out.rgb = lerp(c, fogColor, fogFactor) (both from the vertex shader); out.a = albedoTex.a *
+  cXluZPrePassAlpha. Env block: amb +0, sky +4, ground +8, hemi dir +12, dir0 +16, colour0 +20,
+  spec0 +24, dir1 +28, colour1 +32 (floats).
+- Open: which Env lights the engine puts into that block (two directional lights of three in
+  env.baglenv), and whether gsys_gbuffer + the agl light map pass replace this path for the plaza.
+  The harness does not draw the plaza models yet (frame 120: 39 draws, none with a gsys shader),
+  so the Env block is not measured; the overlay's gsys archive is stripped (tools/sharcstrip.py).
+- Zoom level at start: the camera controller constructor (0x805a6684) sets level 0 (intro) for
+  both cameras (+0x2e8/+0x2ec); levels 1-4 are set later (writers of +0x2e8 not yet sorted out).
