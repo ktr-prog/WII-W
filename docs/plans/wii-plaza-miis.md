@@ -278,3 +278,10 @@ actor's code around 0x8058f000. Next: the function containing 0x8058fcf0 (model 
   the Mii models must come from a separate model manager with 12 slots (the "Mii slots 12"
   found during the memory work). Next: find that manager (FFL model creation callers) and how a
   slot gets its store data; fill slots from RFL_DB.dat and trigger 0x805844e0-like start.
+- FFL model creation in the harness (the FFL RGBA8 surface at lr 0x807ee590) is reached from
+  0x808721e0 <- 0x80476990 <- 0x80476aac <- 0x80477140 <- 0x8083c8e0 <- 0x8047ee50 <- 0x804e65a8
+  <- 0x806195a8 (frame loop). The code around 0x80476000-0x80478000 (no type-name getter) is a
+  Mii model/icon builder with a request state at +0x368 (0x80476af0..). Next: find how requests
+  get into it (who writes its queue, the Mii data it is handed) and whether LoungeMii or the Mii
+  holder ever submit requests; submit ones built from RFL_DB.dat.
+- The 0xd5 constants found earlier are assert codes, not a slot count.
