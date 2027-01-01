@@ -121,6 +121,7 @@ def parse_fshp(d, o):
 
 POSE = {}          # bone name -> extra rotation about z (radians), e.g. arms down
 ANIM = None        # FSKA name whose base values (frame 0 pose) replace the bones' rest transforms
+ANIM_FILE = None   # .szs/.bfres holding that FSKA (default: the model's own file)
 _ANIM_BASE = {}
 
 
@@ -254,7 +255,14 @@ def convert(path, outdir, preview=None):
     textures = group(d, rel(d, 0x24))
     _ANIM_BASE.clear()
     if ANIM:
-        _ANIM_BASE.update(fska_base(d, ANIM))
+        ad = d
+        if ANIM_FILE:
+            ad = open(ANIM_FILE, "rb").read()
+            ad = yaz0_decompress(ad) if ad[:4] == b"Yaz0" else ad
+            if ad[:4] == b"SARC":
+                ad = next(f[1] for f in Sarc(ad).files if f[0] and f[0].endswith(".bfres"))
+            ad = bytes(ad)
+        _ANIM_BASE.update(fska_base(ad, ANIM))
     tex_imgs, tex_index = [], {}
     for name, off in textures:
         n, img = parse_ftex(d, off)

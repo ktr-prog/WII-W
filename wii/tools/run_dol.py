@@ -144,7 +144,14 @@ for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
                 except Exception: continue
                 wa = array.array("I", raw); wa.byteswap()
                 for k, w in enumerate(wa):
-                    if w in want: print(f"   word {w:#x} at {base + 4 * k:#x}", flush=True)
+                    if w in want:
+                        print(f"   word {w:#x} at {base + 4 * k:#x}", flush=True)
+                        for spec in [x for x in os.environ.get("MEMFINDDUMP", "").split(";") if x]:   # off,nfloats
+                            o, nf = [int(x, 0) for x in spec.split(",")]
+                            try:
+                                fv = struct.unpack(">%df" % nf, bytes(u.mem_read(base + 4 * k + o, 4 * nf)))
+                                print(f"      +{o:#x}: " + " ".join(f"{x:.3f}" for x in fv), flush=True)
+                            except Exception: pass
         if os.environ.get("MEMFINDF") and n == int(os.environ.get("MEMFINDAT", "1")):   # MEMFINDF=lo,hi: big-endian floats in [lo, hi]
             lo, hi = [float(x) for x in os.environ["MEMFINDF"].split(",")]
             import array

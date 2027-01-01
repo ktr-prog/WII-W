@@ -1207,7 +1207,8 @@ static void plaza_start(void)
    record for each of the Wii's own Miis (RFL_DB.dat), built from a post made up from them. */
 static u32 plaza_mii_stub[2] __attribute__((aligned(32)));
 #define PLAZA_MIIS 2
-static u8 plaza_mii_data[PLAZA_MIIS * 0x60] __attribute__((aligned(32)));
+#define PLAZA_MIIS_SIM 12        /* harness: queue up to 12 (placement measuring; slots past 2 get small heaps) */
+static u8 plaza_mii_data[PLAZA_MIIS_SIM * 0x60] __attribute__((aligned(32)));
 static u32 plaza_post[0x40] __attribute__((aligned(32)));      /* the made-up post (0x100 bytes) */
 static u32 plaza_str_vt[8] __attribute__((aligned(32)));       /* string vtable: all methods blr */
 static u32 plaza_str[2] __attribute__((aligned(32)));          /* empty text */
@@ -1263,7 +1264,7 @@ static u64 plaza_mii(u32 *a)
 	if (!plaza_mii_done && a[0]) {
 		int n, i, k, queued = 0;
 		plaza_mii_done = 1;
-		n = act_plaza_miis(plaza_mii_data, PLAZA_MIIS);
+		n = act_plaza_miis(plaza_mii_data, sim ? PLAZA_MIIS_SIM : PLAZA_MIIS);
 		for (k = 0; k < 8; k++) plaza_str_vt[k] = 0x80a5c45c;     /* a blr in the menu */
 		for (i = 0; i < n; i++) {
 			u8 *p = (u8 *)plaza_post;
