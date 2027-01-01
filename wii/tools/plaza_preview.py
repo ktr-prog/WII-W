@@ -13,6 +13,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 from bfres2wii import convert  # noqa: E402
 
 W, H = 640, 480
+NMII = 40                          # Miis on the plaza at once
+CUBES = [(-220, -120, 0.4), (-60, -200, 0.1), (110, -160, -0.2), (250, -60, -0.5), (-280, 80, 0.7), (180, 120, -0.6)]
 
 
 def look_at(p, t, u):
@@ -124,15 +126,27 @@ def main(src, outdir, png):
 
     draw("LoungeVR", model_mtx(s=1.0), unlit=True, zwrite=False)
     draw("LoungeFloor", model_mtx(), tint=(1.5, 1.6, 1.7))
-    for i, (x, z, ry) in enumerate([(-220, -120, 0.4), (-60, -200, 0.1), (110, -160, -0.2), (250, -60, -0.5),
-                                     (-280, 80, 0.7), (180, 120, -0.6)]):
+    for i, (x, z, ry) in enumerate(CUBES):
         draw("Cube01" if i % 3 == 0 else "Cube00", model_mtx(x, 24, z, ry, 1.6), alpha_blend=True, tint=(1.2, 1.25, 1.3))
-    # Miis: body (MiiBodyMiddle, rigid-skinned, baked to its rest pose) and the stand-in head (MiiFace)
-    colours = [(0.9, 0.2, 0.2), (0.2, 0.5, 0.9), (0.3, 0.8, 0.3), (0.95, 0.75, 0.2), (0.7, 0.3, 0.8), (1.0, 0.5, 0.7)]
-    for i, (x, z, ry) in enumerate([(-140, 40, 0.3), (-20, 90, -0.1), (90, 30, -0.4), (0, -40, 0.0),
-                                     (200, -10, -0.7), (-230, -30, 0.6)]):
-        body = "MaleBody" if i % 2 == 0 else "FemaleBody"
-        draw("MiiBodyMiddle", model_mtx(x, 0, z, ry, 3.2), only=(body,), tint=colours[i])
+    # Miis: as many as the Wii U plaza shows (NMII), scattered over the floor without overlapping.
+    # Body: MiiBodyMiddle (near: full body, far: the _lod body), stand-in head MiiFace.
+    rng = np.random.default_rng(7)
+    colours = [(0.85, 0.15, 0.15), (1.0, 0.45, 0.1), (0.95, 0.85, 0.2), (0.55, 0.85, 0.2), (0.1, 0.6, 0.2),
+               (0.15, 0.35, 0.85), (0.35, 0.75, 0.95), (1.0, 0.5, 0.7), (0.55, 0.25, 0.75), (0.45, 0.3, 0.15),
+               (0.95, 0.95, 0.95), (0.15, 0.15, 0.15)]
+    spots = []
+    while len(spots) < NMII:
+        x, z = rng.uniform(-380, 380), rng.uniform(-300, 330)
+        if x * x + z * z > 390 ** 2 or any((x - a) ** 2 + (z - b) ** 2 < 42 ** 2 for a, b in spots):
+            continue
+        if any((x - cx) ** 2 + (z - cz) ** 2 < 55 ** 2 for cx, cz, _ in CUBES):
+            continue
+        spots.append((x, z))
+    for i, (x, z) in enumerate(sorted(spots, key=lambda p: p[1])):
+        ry = float(np.arctan2(-x, 820 - z)) + rng.uniform(-0.4, 0.4)     # roughly facing the camera
+        far = z < -100
+        body = ("MaleBody" if i % 2 == 0 else "FemaleBody") + ("_lod" if far else "")
+        draw("MiiBodyMiddle", model_mtx(x, 0, z, ry, 3.2), only=(body,), tint=colours[i % len(colours)])
         draw("MiiBodyMiddle", model_mtx(x, 12 * 3.2, z, ry, 3.2), only=("MiiFace",), tint=(1.35, 1.15, 1.0))
     img = Image.fromarray((np.clip(r.col, 0, 1) * 255).astype(np.uint8))
     img.save(png)
