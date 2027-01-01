@@ -1219,7 +1219,8 @@ int act_plaza_miis(u8 *out, int max);
    the plaza's floor off the picture. This one builds the view matrix directly:
    z = normalize(pos - at), x = normalize(up x z), y = z x x; rows x, y, z with -dot(row, pos). */
 static u32 lookat_stub[2] __attribute__((aligned(32)));
-static const float plaza_cam[9] = { 0.0f, 420.0f, 566.0f,  0.0f, 40.0f, -250.0f,  0.0f, 1.0f, 0.0f };   /* position, target, up */
+#define PLAZA_ZOOM 0.25f
+static const float plaza_cam[9] = { 0.0f, 350.0f, 356.0f,  0.0f, 0.0f, -250.0f,  0.0f, 1.0f, 0.0f };   /* position, target, up */
 static u64 lookat(u32 *a)
 {
 	const float *p = (const float *)(a[0] + 0x34), *t = (const float *)(a[0] + 0x40), *u = (const float *)(a[0] + 0x4c);
@@ -1238,6 +1239,9 @@ static u64 lookat(u32 *a)
 	if (l <= 0) return 0;
 	l = rsqrtf_(l); x[0] *= l; x[1] *= l; x[2] *= l;
 	y[0] = z[1] * x[2] - z[2] * x[1]; y[1] = z[2] * x[0] - z[0] * x[2]; y[2] = z[0] * x[1] - z[1] * x[0];
+	if (plaza_state[0] && a[0] == plaza_state[0] + 0x7ec) {   /* plaza: the projection is a 12 degree telephoto */
+		for (i = 0; i < 3; i++) { x[i] *= PLAZA_ZOOM; y[i] *= PLAZA_ZOOM; }   /* (set by the launcher): scaling x and y */
+	}                                                         /* of the view widens it to about 45 degrees */
 	for (i = 0; i < 3; i++) { m[i] = x[i]; m[4 + i] = y[i]; m[8 + i] = z[i]; }
 	m[3] = -(x[0] * p[0] + x[1] * p[1] + x[2] * p[2]);
 	m[7] = -(y[0] * p[0] + y[1] * p[1] + y[2] * p[2]);
