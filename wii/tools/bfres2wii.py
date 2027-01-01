@@ -118,6 +118,9 @@ def parse_fshp(d, o):
 
 
 
+POSE = {}          # bone name -> extra rotation about z (radians), e.g. arms down
+
+
 def parse_fskl(d, o):
     """-> (bone world matrices 4x4 list, rigid/smooth matrix index -> bone list)"""
     flags = u32(d, o + 4)
@@ -142,6 +145,10 @@ def parse_fskl(d, o):
             rm = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
                            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
                            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+        pz = POSE.get(cstr(d, rel(d, e)), 0.0)
+        if pz:
+            c_, s_ = np.cos(pz), np.sin(pz)
+            rm = rm @ np.array([[c_, -s_, 0], [s_, c_, 0], [0, 0, 1]])
         m = np.eye(4); m[:3, :3] = rm * np.asarray(sc); m[:3, 3] = t
         local.append(m); parent.append(par)
     world = []

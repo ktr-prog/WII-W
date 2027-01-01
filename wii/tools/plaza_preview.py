@@ -10,11 +10,14 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(__file__))
+import bfres2wii  # noqa: E402
 from bfres2wii import convert  # noqa: E402
 
 W, H = 640, 480
-NMII = 40                          # Miis on the plaza at once
-CUBES = [(-220, -120, 0.4), (-60, -200, 0.1), (110, -160, -0.2), (250, -60, -0.5), (-280, 80, 0.7), (180, 120, -0.6)]
+NMII = 44                          # Miis on the plaza at once
+# the Wii U plaza: a ring of title cubes, Miis gathered around each one
+CUBES = [(float(260 * np.sin(a)), float(260 * np.cos(a) - 40), float(a + np.pi))
+         for a in np.linspace(0, 2 * np.pi, 11)[:-1] + 0.3]
 
 
 def look_at(p, t, u):
@@ -108,11 +111,12 @@ class Raster:
 
 def main(src, outdir, png):
     models = {}
+    bfres2wii.POSE.update({"arm_l1": -1.25, "arm_r1": 1.25, "arm_l2": -0.15, "arm_r2": 0.15})   # arms down
     for n in ("LoungeVR", "LoungeFloor", "Cube00", "Cube01", "MiiBodyMiddle"):
         models[n] = convert(os.path.join(src, n + ".szs"), outdir)
-    view = look_at((0, 380, 820), (0, 30, 0), (0, 1, 0))
+    view = look_at((0, 520, 760), (0, 0, -40), (0, 1, 0))
     proj = perspective(45, W / H, 10, 5000)
-    r = Raster((0.78, 0.71, 0.78))
+    r = Raster((0.88, 0.84, 0.92))
 
     def draw(name, model, only=None, **kw):
         shapes, texs = models[name]
@@ -125,9 +129,9 @@ def main(src, outdir, png):
             r.draw(s, tex, proj @ view @ model, model, **kw)
 
     draw("LoungeVR", model_mtx(s=1.0), unlit=True, zwrite=False)
-    draw("LoungeFloor", model_mtx(), tint=(1.5, 1.6, 1.7))
+    draw("LoungeFloor", model_mtx(), tint=(1.9, 1.95, 2.0))
     for i, (x, z, ry) in enumerate(CUBES):
-        draw("Cube01" if i % 3 == 0 else "Cube00", model_mtx(x, 24, z, ry, 1.6), alpha_blend=True, tint=(1.2, 1.25, 1.3))
+        draw("Cube01" if i % 3 == 0 else "Cube00", model_mtx(x, 40, z, ry, 1.6), alpha_blend=True, tint=(1.2, 1.25, 1.3))
     # Miis: as many as the Wii U plaza shows (NMII), scattered over the floor without overlapping.
     # Body: MiiBodyMiddle (near: full body, far: the _lod body), stand-in head MiiFace.
     rng = np.random.default_rng(7)
@@ -135,19 +139,29 @@ def main(src, outdir, png):
                (0.15, 0.35, 0.85), (0.35, 0.75, 0.95), (1.0, 0.5, 0.7), (0.55, 0.25, 0.75), (0.45, 0.3, 0.15),
                (0.95, 0.95, 0.95), (0.15, 0.15, 0.15)]
     spots = []
-    while len(spots) < NMII:
-        x, z = rng.uniform(-380, 380), rng.uniform(-300, 330)
-        if x * x + z * z > 390 ** 2 or any((x - a) ** 2 + (z - b) ** 2 < 42 ** 2 for a, b in spots):
+    tries = 0
+    while len(spots) < NMII and tries < 20000:
+        tries += 1
+        cx, cz, _ = CUBES[len(spots) % len(CUBES)]
+        ang, dist = rng.uniform(0, 2 * np.pi), rng.uniform(45, 95)
+        x, z = cx + dist * np.sin(ang), cz + dist * np.cos(ang)
+        if x * x + (z + 40) ** 2 > 420 ** 2 or any((x - a) ** 2 + (z - b) ** 2 < 30 ** 2 for a, b, _, _ in spots):
             continue
-        if any((x - cx) ** 2 + (z - cz) ** 2 < 55 ** 2 for cx, cz, _ in CUBES):
+        if any((x - qx) ** 2 + (z - qz) ** 2 < 45 ** 2 for qx, qz, _ in CUBES):
             continue
-        spots.append((x, z))
-    for i, (x, z) in enumerate(sorted(spots, key=lambda p: p[1])):
-        ry = float(np.arctan2(-x, 820 - z)) + rng.uniform(-0.4, 0.4)     # roughly facing the camera
+        spots.append((x, z, cx, cz))
+    for i, (x, z, cx, cz) in enumerate(sorted(spots, key=lambda p: p[1])):
+        ry = float(np.arctan2(cx - x, cz - z)) + rng.uniform(-0.5, 0.5)   # facing their cube
         far = z < -100
         body = ("MaleBody" if i % 2 == 0 else "FemaleBody") + ("_lod" if far else "")
         draw("MiiBodyMiddle", model_mtx(x, 0, z, ry, 3.2), only=(body,), tint=colours[i % len(colours)])
-        draw("MiiBodyMiddle", model_mtx(x, 12 * 3.2, z, ry, 3.2), only=("MiiFace",), tint=(1.35, 1.15, 1.0))
+        draw("MiiBodyMiddle", model_mtx(x, 10.6 * 3.2, z, ry, 3.2 * 1.15), only=("MiiFace",), tint=(1.35, 1.15, 1.0))
+    # soft lilac fog towards the back, like the Wii U plaza (the floor's edge fades out)
+    n, f = 10.0, 5000.0
+    zl = np.where(np.isinf(r.z), f, 2 * f * n / (f + n - r.z * (f - n)))
+    fog = np.clip((zl - 700) / 700, 0, 1)[..., None] ** 1.2
+    lil = np.array([0.88, 0.84, 0.92], np.float32)
+    r.col = r.col * (1 - fog) + lil * fog
     img = Image.fromarray((np.clip(r.col, 0, 1) * 255).astype(np.uint8))
     img.save(png)
     print("wrote", png)
