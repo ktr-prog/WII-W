@@ -83,5 +83,24 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   (vtable word + 0x290); the other 11 have no Mii and stay at the origin.
 - Harness switches for measuring: NOPLAZACAM (original camera), NOBLOCKWIN, NOASSERT (menu
   asserts return).
-- Environment data (lights, fog, bloom, DOF): Common/Env/Men.szs -> Env.genvb (AAMP files
-  env.baglenv, env.bagldof, env.baglblm, env.bgenv, lounge.baglcube ...): to be parsed.
+- Environment data: Common/Env/Men.szs -> Env.genvb (AAMP v1: env.baglenv, env.bagllmap,
+  env.bagldof, env.baglblm, env.bgenv, lounge.baglcube ...), read with wii/tools/aamp1.py
+  (parameter names are CRC32 hashes: Color, Intensity, DiffuseColor, SpecularColor,
+  BacksideColor, Direction, SkyColor, GroundColor, Start, End). From env.baglenv (group Field):
+  - Field_AmbLgt_00: Color (0.094, 0.094, 0.094), Intensity 1
+  - Field_DirLgt_00: Diffuse (1, 1, 1), Direction (0.5, -0.7071, -0.5)
+  - Field_DirLgt_01: Diffuse (0.5922, 0.8314, 1.0), Direction (-0.6765, 0.291, 0.6765)
+  - Field_DilLgt_02: Diffuse (0.5294, 0.7451, 0.6706), Specular (1, 1, 1), Intensity 1.272,
+    Direction (-0.8386, 0.4873, 0.2436)
+  - HighLight_00: Diffuse (1.0, 0.803, 1.0), Specular (1, 1, 1), Direction (0.3833, -0.5358, -0.7523)
+  - Sky_DirLight_00: Diffuse (0.6392, 0.8471, 0.8588), Direction (-0.7538, -0.1812, -0.6316)
+  - HemisphereLight0: Sky (0.6392 x3), Ground (0.3843, 0.4392, 0.4745), Dir (0.04, 0.286, -0.272)
+  - HemisphereLight1: Sky (0.8392, 0.8392, 0.9569), Ground (0.47, 0.35, 0.25), Dir (0, 1, 0)
+  - LoungeSky: Sky (1, 1, 1), Ground (0.2706, 0.3608, 0.3882), Intensity 0.952, Dir (-0.912, 0.346, -0.124)
+  - MiiBody_HemisphereLight: Sky (0.447, 0.429, 0.256), Ground (0.0392, 0.1529, 0.149)
+  - MiiFace_HemiLight: Sky (0.6039, 0.8784, 0.8784), Ground (0.6196, 0.3608, 0.2392), Dir (0, 0.784, 0)
+  - Field_Fog_00: Start 2160, End 2610, Color (1, 1, 1), Direction (0, 0, -1)
+  - Field_Fog_01: Start 0.6, End 0, Color (0.4039, 0.5216, 0.5216), Direction (0, -1, 0)
+  Which lights each material uses comes from env.bagllmap (light maps: lights with lut_name
+  Lambert / Half-Lambert / MiiLUT02 and weights): its list/object structure still has to be
+  parsed properly before the lights are applied.
