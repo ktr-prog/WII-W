@@ -112,7 +112,7 @@ static void logf_(const char *a, const char *b, const char *c, u32 v, int hex)
    heap (agl uses ~128 KB of it); MEM2: GroupScene, GroupRes, GroupGfx */
 #define SYS_SIZE   0x006C0000u
 #define SND_SIZE   0x00420000u
-#define MII_SIZE   0x00110000u
+#define MII_SIZE   0x00148000u      /* two full Mii slot heaps (PLAZA_MIIS), 211 empty ones of 1 KB, 192 KB FFL work heap */
 #define SCENE_SIZE 0x01250000u
 #define RES_SIZE   0x00E40000u
 #define GFX_SIZE   0x01000000u
@@ -916,6 +916,7 @@ static void olive_guard(void)
 #define LYT_TEXT_MAX 64
 static u32 lyt_thunk[5] __attribute__((aligned(32)));
 #define LYT_COPY_ID 0x7F01
+#define PLAZA_MII_ID 0x7F02
 static u32 lyt_copy_stub[2] __attribute__((aligned(32)));
 static u64 lyt_copy(u32 *a);
 /* Entry pools of the title list scene objects (0x80577a4c(?, ?, count)) are sized for 300 titles;
@@ -1196,6 +1197,78 @@ static void plaza_start(void)
 	} else LOG("!! plaza pause pattern not found");
 	LOG("plaza start: camera controller started from the frame loop");
 }
+/* Plaza Miis: on the Wii U the lounge's Mii assigner (0x805b187c, called each frame by the Mii
+   holder at 0x805b5cd4) gets its Miis as 0x188-byte records, one per Miiverse post: 0x805b8a9c
+   builds a record from a post (Mii store data at post+0x24, its type at +0x84/+0x88, the post text
+   as two sead strings at +0x90/+0xc8) and 0x805b3268(assigner, record) queues it. The assigner then
+   puts the Mii into its Mii list (slot, FFL model) and hands it to a LoungeMii actor. Without
+   Miiverse nothing is queued; here the holder's call goes through an HLE stub that, once, queues a
+   record for each of the Wii's own Miis (RFL_DB.dat), built from a post made up from them. */
+static u32 plaza_mii_stub[2] __attribute__((aligned(32)));
+#define PLAZA_MIIS 2
+static u8 plaza_mii_data[PLAZA_MIIS * 0x60] __attribute__((aligned(32)));
+static u32 plaza_post[0x40] __attribute__((aligned(32)));      /* the made-up post (0x100 bytes) */
+static u32 plaza_str_vt[8] __attribute__((aligned(32)));       /* string vtable: all methods blr */
+static u32 plaza_str[2] __attribute__((aligned(32)));          /* empty text */
+static u32 plaza_rec[0x188 / 4] __attribute__((aligned(32)));  /* the record (queueing copies it) */
+static int plaza_mii_done;
+int act_plaza_miis(u8 *out, int max);
+static u64 plaza_mii(u32 *a)
+{
+	if (!plaza_mii_done && a[0]) {
+		int n, i, k, queued = 0;
+		plaza_mii_done = 1;
+		n = act_plaza_miis(plaza_mii_data, PLAZA_MIIS);
+		for (k = 0; k < 8; k++) plaza_str_vt[k] = 0x80a5c45c;     /* a blr in the menu */
+		for (i = 0; i < n; i++) {
+			u8 *p = (u8 *)plaza_post;
+			u32 rec;
+			mset(p, 0, sizeof plaza_post);
+			*(u32 *)(p + 0x20) = 0x100 + i;                           /* poster id (duplicates are dropped) */
+			mcpy(p + 0x24, plaza_mii_data + i * 0x60, 0x60);         /* Mii store data */
+			*(u32 *)(p + 0x90) = (u32)plaza_str; *(u32 *)(p + 0x94) = (u32)plaza_str_vt;
+			*(u32 *)(p + 0xc8) = (u32)plaza_str; *(u32 *)(p + 0xcc) = (u32)plaza_str_vt;
+			mset(plaza_rec, 0, sizeof plaza_rec);
+			rec = call_menu(0x805b8a9c, (u32)plaza_rec, (u32)(i + 1), (u32)p, 0, 0, 0);
+			if (rec && call_menu(0x805b3268, a[0], rec, 0, 0, 0, 0)) queued++;
+		}
+		logf_("plaza Miis queued", 0, 0, (u32)queued, 2);
+	}
+	return R(call_menu(0x805b187c, a[0], a[1], 0, 0, 0, 0));
+}
+/* The Mii slot manager (0x801a0188) gives each of its 213 slots a heap of ~320 KB for the FFL model
+   (75 MB in all): only the first PLAZA_MIIS slots (the ones the Mii list hands out first) keep their
+   size, the rest get 1 KB (inner heap 256 B; an empty slot allocates nothing from it). cr1 is used:
+   the branches after these loads test cr0. */
+static u32 plaza_heap_thunk[2][6] __attribute__((aligned(32)));
+static void plaza_mii_heaps(void)
+{
+	static const u32 site[2] = { 0x80476380, 0x804764e8 }, load[2] = { 0x7f68482e, 0x7f69502e }, small[2] = { 0x3b600400, 0x3b600100 };
+	int k;
+	for (k = 0; k < 2; k++) {
+		u32 e = site[k], *t = plaza_heap_thunk[k];
+		if (*(u32 *)e != load[k]) { LOG("!! plaza Mii heap pattern not found"); continue; }
+		t[0] = 0x289E0000 | PLAZA_MIIS;                                 /* cmplwi cr1, r30, N */
+		t[1] = 0x4084000c;                                             /* bge cr1, +12 */
+		t[2] = load[k];                                                /* lwzx r27, size array */
+		t[3] = 0x48000000 | ((e + 4 - (u32)&t[3]) & 0x03FFFFFC);
+		t[4] = small[k];                                               /* li r27, small */
+		t[5] = 0x48000000 | ((e + 4 - (u32)&t[5]) & 0x03FFFFFC);
+		flush_range((u32)t, 24); icache_range((u32)t, 24);
+		*(u32 *)e = 0x48000000 | (((u32)t - e) & 0x03FFFFFC);
+		flush_range(e, 4); icache_range(e, 4);
+	}
+}
+static void plaza_miis(void)
+{
+	u32 e = 0x805b5cd4;
+	if (*(u32 *)e != (0x48000001 | ((0x805b187c - e) & 0x03FFFFFC))) { LOG("!! plaza Mii pattern not found"); return; }
+	plaza_mii_stub[0] = 0x39600000 | PLAZA_MII_ID;                              /* li r11, id */
+	plaza_mii_stub[1] = 0x48000000 | ((H->base - (u32)&plaza_mii_stub[1]) & 0x03FFFFFC);
+	flush_range((u32)plaza_mii_stub, 8); icache_range((u32)plaza_mii_stub, 8);
+	*(u32 *)e = 0x48000001 | (((u32)plaza_mii_stub - e) & 0x03FFFFFC);
+	flush_range(e, 4); icache_range(e, 4);
+}
 static void dyntex_token(void)
 {
 	u32 e = 0x809bf754;
@@ -1340,7 +1413,7 @@ static const struct { u32 lr, min, div; } heap_fit[] = {
 	{ 0x804c6fac, 0x10000, 0 },     /* 8 MB */
 	{ 0x80617534, 0x30000, 0 },     /* 7 MB BootTexWorkHeap: holds the two shrunk boot image buffers */
 	{ 0x804e0b20, 0x8000, 0 },     /* 6.1 MB, holds the next one */
-	{ 0x804e0b60, 0x4000, 0 },     /* 6.1 MB */
+	{ 0x804e0b60, 0x14000, 0 },    /* 6.1 MB; the plaza Mii list takes ~29 KB per Mii */
 	{ 0x8057b2f8, 0x10000, 0 },     /* 5 MB */
 	{ 0x8057b3bc, 0x10000, 0 },     /* 5 MB */
 	{ 0x8057b480, 0x10000, 0 },     /* 5 MB */
@@ -1349,7 +1422,7 @@ static const struct { u32 lr, min, div; } heap_fit[] = {
 	{ 0x8061d080, 0x4000, 0 },     /* 2 MB */
 	{ 0x80617664, 0x4000, 0 },     /* 1.65 MB */
 	{ 0x80575d90, 0x8000, 0 },     /* 1 MB x5 */
-	{ 0x80477644, 0x4000, 0 },     /* MiiWorkHeap 0.42 MB, unused */
+	{ 0x80477644, 0x30000, 0 },    /* MiiWorkHeap 0.28 MB: an FFL model build takes 167 KB of it */
 	{ 0x804b4028, 0x20000, 0 },     /* 0.93 MB, 70 KB used */
 	{ 0x80504fdc, 0x10000, 0 },     /* 0.5 MB cURL (no network) */
 	{ 0x805022b4, 0x10000, 0 },     /* 0.25 MB TestConnect (no network) */
@@ -1393,6 +1466,7 @@ u64 hle_dispatch(u32 id, u32 *a, double *f, u32 *stk)
 {
 	if (id == GROUP_STUB_ID) return group_create(a, ((u32 *)stk)[-1]);
 	if (id == LYT_COPY_ID) return lyt_copy(a);
+	if (id == PLAZA_MII_ID) return plaza_mii(a);
 	hle_fn fn = 0;
 	const char *name;
 	ncalls++;
@@ -1621,10 +1695,9 @@ int rt_main(void)
 			{ 0x808d38dc, 0x7c065830, 0x38c00400 },
 			{ 0x80465ca0, 0x39600800, 0x39600200 },     /* font glyph cache 2048x2048 -> 512x512 (4 MB -> 256 KB) */
 			{ 0x80465cd0, 0x3908f000, 0x39004000 },     /* font work: 12 x 60 KB -> 12 x 16 KB per font (x3) */
-			{ 0x80476380, 0x7f68482e, 0x3b601000 },     /* Mii plaza: 213 visitor slot heaps of 4 KB (no Miiverse visitors) ... */
-			{ 0x8047639c, 0x83680000, 0x3b601000 },     /* ... instead of their full sizes (75 MB) ... */
-			{ 0x804764e8, 0x7f69502e, 0x3b600800 },     /* ... and the heaps inside them 2 KB */
-			{ 0x80476504, 0x83690000, 0x3b600800 },
+			/* Mii plaza slot heaps: see plaza_mii_heaps (the first PLAZA_MIIS full size, the rest 4 KB / 2 KB) */
+			{ 0x8047639c, 0x83680000, 0x3b600400 },
+			{ 0x80476504, 0x83690000, 0x3b600100 },
 			{ 0x80664eec, 0x481c805d, 0x38600000 },     /* (both H.264 decoders) */
 			{ 0x80664f1c, 0x481c802d, 0x38600000 },     /* H.264 (video) work memory not allocated (875 KB): */
 			{ 0x80664f3c, 0x481c800d, 0x38600000 },     /* the menu handles that, no videos here */
@@ -1792,6 +1865,7 @@ int rt_main(void)
 	if (!bigmem) dyntex_token();
 	scene3d_one();
 	if (!(sim && *(volatile u32 *)0x80003F34)) plaza_start();   /* harness NOPLAZASTART: off */
+	if (!(sim && *(volatile u32 *)0x80003F34)) { plaza_miis(); plaza_mii_heaps(); }
 	if (!(sim && *(volatile u32 *)0x80003F28)) plaza_only();
 	if (sim && *(volatile u32 *)0x80003F30 && *(u32 *)0x805a5c8c == 0x880302e4) {   /* harness FORCEACT: lounge actors count as started */
 		*(u32 *)0x805a5c8c = 0x38600000; *(u32 *)0x805a5c90 = 0x4e800020;

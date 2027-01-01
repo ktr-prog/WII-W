@@ -150,6 +150,27 @@ static void act_mii_load(void)
 	}
 	LOG("account Mii: RFL_DB.dat holds no Mii");
 }
+/* Store data (0x60 bytes each) of the first named Miis of RFL_DB.dat, for the plaza's Mii list. */
+int act_plaza_miis(u8 *out, int max)
+{
+	static u8 rfl[4 + 0x4A * 100] __attribute__((aligned(32)));
+	u32 size = 0, isdir = 0, k, j;
+	int n = 0;
+	struct fatfile ff;
+	if (fs_stat_path(RFL_PATH, &size, &isdir, &ff) != FS_OK || isdir || size < 4 + 0x4A) return 0;
+	if (size > sizeof rfl) size = sizeof rfl;
+	if (sim) { if (sim_call(1, RFL_PATH, 0, size, (u32)rfl, 0, 0) < (s32)size) return 0; }
+	else { u32 cc = 0, ci = 0; if (fat_read(&ff, 0, size, rfl, &cc, &ci) < (int)size) return 0; }
+	if (rfl[0] != 'R' || rfl[1] != 'N' || rfl[2] != 'O' || rfl[3] != 'D') return 0;
+	for (k = 0; 4 + (k + 1) * 0x4A <= size && n < max; k++) {
+		const u8 *r = rfl + 4 + k * 0x4A;
+		for (j = 0; j < 20 && !r[2 + j]; j++) ;
+		if (j == 20) continue;
+		rfl_to_ffl(r, out + n * 0x60);
+		n++;
+	}
+	return n;
+}
 /* The Wii U Mii database (user/common/db/FFL_ODB.dat, 0x43840 bytes): "FFOC", a zero word,
    3000 entries of 0x5C bytes (store data without its padding and CRC) from offset 8, and a
    CRC16-CCITT over everything in the last two bytes (big-endian, the whole file then sums to 0).
