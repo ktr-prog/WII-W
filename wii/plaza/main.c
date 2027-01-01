@@ -114,7 +114,7 @@ static void mtx_mul(Mtx r, Mtx a, Mtx b)
 static u8 *heap = (u8 *)0x90100000;                 /* MEM2 bump allocator (48 MB below IOS) */
 static void *alloc(u32 n) { void *p = heap; heap += (n + 31) & ~31u; return p; }
 
-struct shape { u32 nv, ni; s32 tex; f32 bb[6]; f32 *pos; s8 *nrm; u8 *col; f32 *uv; u16 *idx; };
+struct shape { u32 nv, ni; s32 tex; f32 bb[6]; u32 flags; f32 *pos; s8 *nrm; u8 *col; f32 *uv; u16 *idx; };
 struct model { int ns, nt; struct shape sh[16]; GXTexObj tex[16]; int ok; };
 
 static void mkpath(char *o, const char *name, int tex)
@@ -132,11 +132,12 @@ static int load_model(struct model *m, const char *name)
 {
 	char path[80];
 	u8 *d = heap, *p;
-	int n, i;
+	int n, i, v2;
 	mkpath(path, name, -1);
 	n = plat_read(path, d, 16 << 20);
 	if (n < 12 || d[0] != 'W' || d[1] != 'M') return 0;
 	alloc((u32)n);
+	v2 = d[3] == '2';                                /* WMD2: + u32 material flags per shape */
 	m->ns = (int)*(u32 *)(d + 4); m->nt = (int)*(u32 *)(d + 8);
 	if (m->ns > 16) m->ns = 16;
 	if (m->nt > 16) m->nt = 16;
@@ -146,7 +147,8 @@ static int load_model(struct model *m, const char *name)
 		u32 k;
 		s->nv = *(u32 *)p; s->ni = *(u32 *)(p + 4); s->tex = *(s32 *)(p + 8);
 		for (k = 0; k < 6; k++) s->bb[k] = *(f32 *)(p + 12 + 4 * k);
-		p += 36;
+		s->flags = v2 ? *(u32 *)(p + 36) : 4;
+		p += v2 ? 40 : 36;
 		s->pos = (f32 *)p; p += s->nv * 12;
 		s->nrm = (s8 *)p; p += s->nv * 4;
 		s->col = p; p += s->nv * 4;
@@ -168,13 +170,16 @@ static int load_model(struct model *m, const char *name)
 	return 1;
 }
 
-static void draw_model(struct model *m, int blend)
+/* pass 0: opaque shapes; pass 1: translucent shapes lying flat on the floor (shadow, caustics);
+   pass 2: the other translucent shapes. Blend and z write per shape from its FMAT render state. */
+static void draw_model(struct model *m, int pass)
 {
 	int i;
 	u32 k;
 	for (i = 0; i < m->ns; i++) {
 		struct shape *s = &m->sh[i];
-		if (s->bb[1] == 0 && s->bb[4] == 0 && m->ns > 1) continue;   /* flat shadow / caustic quads */
+		int xlu = (s->flags & 8) != 0, flat = s->bb[1] == s->bb[4], bl = s->flags & 3;
+		if (pass != (xlu ? (flat ? 1 : 2) : 0)) continue;
 		GX_SetArray(GX_VA_POS, s->pos, 12);
 		GX_SetArray(GX_VA_NRM, s->nrm, 4);
 		GX_SetArray(GX_VA_CLR0, s->col, 4);
@@ -188,8 +193,8 @@ static void draw_model(struct model *m, int blend)
 			GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
 			GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
 		}
-		GX_SetBlendMode(blend ? GX_BM_BLEND : GX_BM_NONE, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
-		GX_SetZMode(GX_TRUE, GX_LEQUAL, blend ? GX_FALSE : GX_TRUE);
+		GX_SetBlendMode(bl ? GX_BM_BLEND : GX_BM_NONE, GX_BL_SRCALPHA, bl == 2 ? GX_BL_ONE : GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+		GX_SetZMode(GX_TRUE, GX_LEQUAL, (s->flags & 4) ? GX_TRUE : GX_FALSE);
 		for (k = 0; k + 2 < s->ni; k += 3 * 21000) {
 			u32 n = s->ni - k < 3 * 21000 ? s->ni - k : 3 * 21000, j;
 			GX_Begin(GX_TRIANGLES, GX_VTXFMT0, (u16)n);
@@ -205,9 +210,16 @@ static void draw_model(struct model *m, int blend)
 /* ------------------------------------------------------------------------------------------ */
 static u8 gx_fifo[256 * 1024] __attribute__((aligned(32)));
 
-static struct model m_sky, m_floor, m_cube0, m_cube1;
-static const f32 cube_place[6][3] = { { -220, -120, 0.4f }, { -60, -200, 0.1f }, { 110, -160, -0.2f },
-                                      { 250, -60, -0.5f }, { -280, 80, 0.7f }, { 180, 120, -0.6f } };
+static struct model m_sky, m_floor, m_cube0;
+/* cube slots: diorama controller +0x330, 11 x vec3, read by 0x805ac668 (measured in the original) */
+static const f32 cube_slot[11][3] = { { 0, 0, 0 }, { -45.965f, 0, 174.651f }, { -129.570f, 0, 131.634f },
+	{ -189.733f, 0, -9.420f }, { -129.570f, 0, -131.634f }, { -45.965f, 0, -174.651f }, { 45.965f, 0, -174.651f },
+	{ 129.570f, 0, -131.634f }, { 189.733f, 0, -9.420f }, { 129.570f, 0, 131.634f }, { 45.965f, 0, 174.651f } };
+/* camera zoom levels: menu table 0x80aa3680 (target z offset, target y, pitch deg, yaw factor,
+   distance, fovy); camera = target + rotX(-pitch) (0, 0, distance), see the plan doc */
+static const f32 cam_level[5][6] = { { 0, 438.9f, -19.2f, 0, 1560, 15 }, { 40, 14, 30, 0, 1950, 10 },
+	{ -10, 7, 23, 0.025f, 1400, 10 }, { 0, 18, 22.5f, 0.02f, 600, 10 }, { 0, 16.8f, 20, 0.03f, 230, 10 } };
+/* fog per level (table 0x80aa3604): level 0 -1000..2060, the others 2160..2610 (= Env Fog_00, white) */
 
 static void set_model(Mtx view, f32 x, f32 y, f32 z, f32 ry, f32 sc)
 {
@@ -243,7 +255,9 @@ int rt_main(void)
 	GXColor bg = { 0xC8, 0xB4, 0xC8, 0xFF };        /* plaza lilac */
 	Mtx44 proj;
 	Mtx view;
-	f32 cam[3] = { 0, 380, 820 }, at[3] = { 0, 30, 0 }, up[3] = { 0, 1, 0 }, ang = 0;
+	f32 up[3] = { 0, 1, 0 }, ang = 0;
+	int level = 1;                                   /* start on the overview level */
+	u32 okeys = 0;
 	u32 xfb;
 	int have;
 
@@ -269,21 +283,32 @@ int rt_main(void)
 	have = load_model(&m_floor, "LoungeFloor");
 	load_model(&m_sky, "LoungeVR");
 	load_model(&m_cube0, "Cube00");
-	load_model(&m_cube1, "Cube01");
 
-	mtx_perspective(proj, 45.0f, 640.0f / 480.0f, 10.0f, 5000.0f);
-	GX_LoadProjectionMtx(proj, GX_PERSPECTIVE);
 	GX_SetNumChans(1);
 	GX_SetNumTexGens(1);
 	GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
 	GX_SetNumTevStages(1);
 
 	for (;;) {
-		f32 c[3];
-		int i;
-		/* slow drift around the plaza, like the Wii U menu's idle camera */
-		c[0] = cam[0] + 120.0f * sinf(ang); c[1] = cam[1]; c[2] = cam[2] - 40.0f + 40.0f * cosf(ang);
+		f32 c[3], at[3];
+		const f32 *L = cam_level[level];
+		f32 pr = L[2] * 0.0174532925f;
+		int i, pass;
+		u32 k = plat_keys();
+		if ((k & ~okeys) & (16 | 8)) level = level == 4 ? 1 : level + 1;   /* A / right: next zoom level */
+		if ((k & ~okeys) & (32 | 4)) level = level == 1 ? 4 : level - 1;   /* B / left: previous */
+		okeys = k;
+		L = cam_level[level]; pr = L[2] * 0.0174532925f;
+		at[0] = 0; at[1] = L[1]; at[2] = L[0];
+		c[0] = 0; c[1] = L[1] + L[4] * sinf(pr); c[2] = L[0] + L[4] * cosf(pr);
 		mtx_lookat(view, c, at, up);
+		/* vertical fovy as in the original (its 16:9 picture); the 4:3 frame shows less at the sides */
+		mtx_perspective(proj, L[5], (f32)rmode.fbWidth / (f32)rmode.efbHeight, 10.0f, 100000.0f);
+		GX_LoadProjectionMtx(proj, GX_PERSPECTIVE);
+		{
+			GXColor fc = { 0xFF, 0xFF, 0xFF, 0xFF };
+			GX_SetFog(GX_FOG_LIN, level ? 2160.0f : -1000.0f, level ? 2610.0f : 2060.0f, 10.0f, 100000.0f, fc);
+		}
 
 		if (have) {
 			GX_ClearVtxDesc();
@@ -295,21 +320,23 @@ int rt_main(void)
 			GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_NRM, GX_NRM_XYZ, GX_S8, 6);
 			GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
 			GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
-
-			{ GXColor w = { 0xFF, 0xF0, 0xFF, 0xFF }; lighting(view, 0xFF, w); }   /* sky: full ambient, lilac */
-			GX_SetChanCtrl(GX_COLOR0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
-			set_model(view, c[0], 0, c[2], 0, 1.0f);
-			if (m_sky.ok) draw_model(&m_sky, 0);
-			{ GXColor w = { 0x90, 0x98, 0xA0, 0xFF }; lighting(view, 0xC0, w); }   /* floor: bright, icy */
+			/* unlit: texture x vertex colour. The floor's light map (Field_Diff_00) evaluates above 1
+			   for the floor normal, so it clamps to white; the gsys shader's colour math is not read yet */
+			GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+			set_model(view, 0, 0, 0, 0, 1.0f);
+			if (m_sky.ok) { GX_SetFog(GX_FOG_NONE, 0, 1, 0.1f, 1, (GXColor){ 0, 0, 0, 0 }); draw_model(&m_sky, 0); }
+			{
+				GXColor fc = { 0xFF, 0xFF, 0xFF, 0xFF };
+				GX_SetFog(GX_FOG_LIN, level ? 2160.0f : -1000.0f, level ? 2610.0f : 2060.0f, 10.0f, 100000.0f, fc);
+			}
 			set_model(view, 0, 0, 0, 0, 1.0f);
 			draw_model(&m_floor, 0);
-			{ GXColor w = { 0x80, 0x80, 0x88, 0xFF }; lighting(view, 0xB0, w); }
-			for (i = 0; i < 6; i++) {
-				struct model *m = (i % 3 == 0) ? &m_cube1 : &m_cube0;
-				if (!m->ok) continue;
-				set_model(view, cube_place[i][0], 24, cube_place[i][1], cube_place[i][2], 1.6f);
-				draw_model(m, 1);
-			}
+			for (pass = 0; pass < 3; pass++)
+				for (i = 0; i < 11; i++) {
+					if (!m_cube0.ok) break;
+					set_model(view, cube_slot[i][0], cube_slot[i][1], cube_slot[i][2], 0, 1.0f);
+					draw_model(&m_cube0, pass);
+				}
 		} else {
 			/* no models on the SD card: the GX test picture */
 			Mtx model, mv;
@@ -341,7 +368,6 @@ int rt_main(void)
 		gpu_finish();
 		wait_vsync();
 		ang += 0.004f;
-		(void)plat_keys;
 	}
 	return 0;
 }

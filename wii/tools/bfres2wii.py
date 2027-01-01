@@ -3,8 +3,9 @@
 
 Usage: bfres2wii.py MODEL.szs OUTDIR [--preview out.png]
 
-Writes OUTDIR/<name>.wmdl: header "WMDL", u32 shape count, u32 texture count, then per shape
-(u32 vertex count, u32 index count, u32 texture index, f32 bbox[6]) followed by the data:
+Writes OUTDIR/<name>.wmdl: header "WMD2", u32 shape count, u32 texture count, then per shape
+(u32 vertex count, u32 index count, u32 texture index, f32 bbox[6], u32 material flags: bits 0-1
+blend 0 none / 1 alpha / 2 additive, bit 2 z write, bit 3 translucent) followed by the data:
 positions f32 x3, normals s8 x3 (+pad), colour RGBA8, uv f32 x2 per vertex; u16 indices
 (triangles).
 Textures go to OUTDIR/<name>_<i>.wtex in the runtime's WIIT format (wiitex.py), RGB565 or
@@ -289,15 +290,22 @@ def convert(path, outdir, preview=None):
                 "texname": tname,
                 "mat": material_info(d, mats[mat][1]) if mat < len(mats) else None,
             })
-    out = [b"WMDL", struct.pack(">II", len(shapes), len(tex_imgs))]
+    out = [b"WMD2", struct.pack(">II", len(shapes), len(tex_imgs))]
     for s in shapes:
         p = s["pos"].astype(">f4")
         bb = list(p.min(0)) + list(p.max(0))
-        out.append(struct.pack(">IIi6f", len(p), len(s["idx"]), s["tex"], *bb))
+        m, flags, uv = s["mat"], 4, s["uv"]
+        if m:
+            flags = {"alpha": 1, "add": 2}.get(m["blend"], 0) | (4 if m["zwrite"] else 0) | (8 if m["mode"] == 3 else 0)
+            rot = m["params"].get("tex_mtx0", (0,) * 6)[3]
+            if rot:                                  # texture SRT rotation, baked about the texture centre
+                c, si = np.cos(rot), np.sin(rot); q = uv - 0.5
+                uv = np.c_[q[:, 0] * c - q[:, 1] * si, q[:, 0] * si + q[:, 1] * c] + 0.5
+        out.append(struct.pack(">IIi6fI", len(p), len(s["idx"]), s["tex"], *bb, flags))
         n = np.clip(np.round(s["nrm"] * 64), -64, 64).astype(np.int8)        # GX S8 normals: 6 fraction bits
         n4 = np.zeros((len(p), 4), np.int8); n4[:, :3] = n
         col = np.clip(np.round(s["col"] * 255), 0, 255).astype(np.uint8)
-        out += [p.tobytes(), n4.tobytes(), col.tobytes(), s["uv"].astype(">f4").tobytes(), s["idx"].astype(">u2").tobytes()]
+        out += [p.tobytes(), n4.tobytes(), col.tobytes(), uv.astype(">f4").tobytes(), s["idx"].astype(">u2").tobytes()]
         pad = (-sum(len(x) for x in out)) & 31
         out.append(bytes(pad))
     open(os.path.join(outdir, base + ".wmdl"), "wb").write(b"".join(out))
