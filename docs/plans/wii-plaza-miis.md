@@ -285,3 +285,10 @@ actor's code around 0x8058f000. Next: the function containing 0x8058fcf0 (model 
   get into it (who writes its queue, the Mii data it is handed) and whether LoungeMii or the Mii
   holder ever submit requests; submit ones built from RFL_DB.dat.
 - The 0xd5 constants found earlier are assert codes, not a slot count.
+- Correction: the 0x80476xxx path is the Mii slot manager's buffer sizing, not model creation.
+  Object 0x801a0188 (in GroupMii) holds 213 (0xd5) slots: +0x368 count, +0x39c/+0x3a0 size arrays.
+  0x804769dc builds a descriptor per slot (zeroed 0x60-byte store data buffer, 0x50-byte buffer,
+  resolution 0x80) and 0x80476948 asks FFL for the buffer sizes (0x8087222c/0x808721cc/
+  0x80872290/0x80872314); the surface calculation at 0x807ee590 happens there. So the 213 plaza
+  Mii slots exist; next: find the function that loads store data into a slot and builds its model
+  (writers of the slot's 0x60 data / callers of the FFL char model init), then feed it RFL_DB Miis.
