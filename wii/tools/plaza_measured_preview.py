@@ -38,6 +38,7 @@ for name, lit in (("LoungeVR", False), ("LoungeFloor", True)):
             s["col"] = np.c_[lightmap(n), np.ones(len(n))]
         tex = texs[s["tex"]][1] if s["tex"] >= 0 else None
         r.draw(s, tex, proj @ view, np.eye(4), unlit=True, zwrite=lit)
+# cube: skeleton rest pose from Cube00.szs (locator1 at y 54.2: the cube floats), rigid bones baked
 # cube slots: diorama controller +0x330, 11 x vec3, read by 0x805ac668 for LoungeCube (measured)
 SLOTS = [(0, 0, 0), (-45.965, 0, 174.651), (-129.570, 0, 131.634), (-189.733, 0, -9.420),
          (-129.570, 0, -131.634), (-45.965, 0, -174.651), (45.965, 0, -174.651), (129.570, 0, -131.634),
@@ -46,8 +47,8 @@ shapes, texs = models["Cube00"]
 for x, y, z in SLOTS:                      # rotation and float height: not measured yet (identity, y as measured)
     m = P.model_mtx(x, y, z, 0.0, 1.0)
     for s in shapes:
-        if s["name"].startswith(("shadow", "caustics")):
+        if s["name"].startswith(("shadow", "caustics")):   # their blend modes (FMAT render state) not read yet
             continue
         tex = texs[s["tex"]][1] if s["tex"] >= 0 else None
-        r.draw(s, tex, proj @ view @ m, m, alpha_blend=True)
+        r.draw(s, tex, proj @ view @ m, m, alpha_blend=True, zwrite=not s["name"].startswith(("shadow", "caustics")))
 Image.fromarray((np.clip(r.col, 0, 1) * 255).astype(np.uint8)).save(sys.argv[1])

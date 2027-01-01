@@ -119,6 +119,26 @@ def parse_fshp(d, o):
 
 
 POSE = {}          # bone name -> extra rotation about z (radians), e.g. arms down
+ANIM = None        # FSKA name whose base values (frame 0 pose) replace the bones' rest transforms
+_ANIM_BASE = {}
+
+
+def fska_base(d, name):
+    """base (frame 0) scale, rotation (euler), translation per bone of skeletal animation `name`.
+    FSKA v3: +0x10 u16 frames, u16 bone anim count; +0x20 bone anim array (0x18 bytes each:
+    flags, name, ..., +0x14 base data: scale x3, rotation x4, translation x3)."""
+    anims = dict(group(d, rel(d, 0x28)))
+    if name not in anims:
+        return {}
+    o = anims[name]
+    n = u16(d, o + 0x12)
+    ba = rel(d, o + 0x20)
+    out = {}
+    for i in range(n):
+        e = ba + 0x18 * i
+        v = struct.unpack_from(">10f", d, rel(d, e + 0x14))
+        out[cstr(d, rel(d, e + 4))] = (v[0:3], v[3:7], v[7:10])
+    return out
 
 
 def parse_fskl(d, o):
@@ -134,6 +154,9 @@ def parse_fskl(d, o):
         sc = struct.unpack_from(">3f", d, e + 0x14)
         r = struct.unpack_from(">4f", d, e + 0x20)
         t = struct.unpack_from(">3f", d, e + 0x30)
+        bname = cstr(d, rel(d, e))
+        if bname in _ANIM_BASE:
+            sc, r, t = _ANIM_BASE[bname]
         if flags & 0x1000:                      # euler XYZ (radians)
             cx, sx, cy, sy, cz, sz = np.cos(r[0]), np.sin(r[0]), np.cos(r[1]), np.sin(r[1]), np.cos(r[2]), np.sin(r[2])
             rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
@@ -203,6 +226,9 @@ def convert(path, outdir, preview=None):
     os.makedirs(outdir, exist_ok=True)
     models = group(d, rel(d, 0x20))
     textures = group(d, rel(d, 0x24))
+    _ANIM_BASE.clear()
+    if ANIM:
+        _ANIM_BASE.update(fska_base(d, ANIM))
     tex_imgs, tex_index = [], {}
     for name, off in textures:
         n, img = parse_ftex(d, off)
@@ -221,7 +247,7 @@ def convert(path, outdir, preview=None):
                 continue
             tname = material_albedo(d, mats[mat][1], None) if mat < len(mats) else None
             world, midx = parse_fskl(d, rel(d, mo + 0xC))
-            skin_count, skin_bone = d[so + 0x16], u16(d, so + 0x14)
+            skin_count, skin_bone = d[so + 0x16], u16(d, so + 0x10)   # FSHP +0x10: bone of a non-skinned shape
             pos, nrm = attrs["_p0"][:, :3].astype(np.float64), attrs.get("_n0", np.zeros((nvert, 3)))[:, :3]
             if skin_count == 1 and "_i0" in attrs:              # rigid skinning: vertices in bone space
                 bi = attrs["_i0"][:, 0].astype(int)
