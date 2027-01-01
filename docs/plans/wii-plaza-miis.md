@@ -271,3 +271,10 @@ actor's code around 0x8058f000. Next: the function containing 0x8058fcf0 (model 
   and the harness shows the LoungeMii constructors running: the 12 plaza Mii actors EXIST, they
   just never get Mii data. Next: the LoungeMii methods (vtable 0x80aa20cc), which run, and which
   one takes the Mii (FFLStoreData / character info) to build its FFL model.
+- LoungeMii methods (vtable 0x80aa20cc) that run: 0x80582a0c, 0x8058fbb4, 0x8058fbb8, 0x8058fbdc,
+  0x8058fcf0, 0x80442ce0, 0x80442d2c, 0x805613b0. Never run: 0x805839e4 (movement: random,
+  0x805acd2c), 0x805844e0 (uses the holder counters, 0x8058fe34, 0x8080a2dc, 0x805a5450),
+  0x8058f814 and the rest. The LoungeMii code itself makes no FFL calls (only 0x8080a2dc once):
+  the Mii models must come from a separate model manager with 12 slots (the "Mii slots 12"
+  found during the memory work). Next: find that manager (FFL model creation callers) and how a
+  slot gets its store data; fill slots from RFL_DB.dat and trigger 0x805844e0-like start.
