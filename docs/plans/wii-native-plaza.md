@@ -101,6 +101,11 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   - MiiFace_HemiLight: Sky (0.6039, 0.8784, 0.8784), Ground (0.6196, 0.3608, 0.2392), Dir (0, 0.784, 0)
   - Field_Fog_00: Start 2160, End 2610, Color (1, 1, 1), Direction (0, 0, -1)
   - Field_Fog_01: Start 0.6, End 0, Color (0.4039, 0.5216, 0.5216), Direction (0, -1, 0)
-  Which lights each material uses comes from env.bagllmap (light maps: lights with lut_name
-  Lambert / Half-Lambert / MiiLUT02 and weights): its list/object structure still has to be
-  parsed properly before the lights are applied.
+  Light maps (env.bagllmap, `aamp1.py FILE --tree`): each light map lists up to six lights
+  (AmbientLight, DirectionalLight x4, HemisphereLight) with lut_name, effect, pow, pow_mip_max,
+  enable_mip0/1, plus rim light settings. The floor material's light map Field_Diff_00:
+  ambient (effect 1), Field_DirLgt_00 (Lambert, effect 1.15, pow 0.344), Field_DirLgt_01
+  (Half-Lambert, effect 1.0, pow 2.156), Field_DilLgt_02 (Lambert, effect 1.0, pow 1.0),
+  HemisphereLight0 (effect 0.962); rim: light Field_DirLgt_00, rim_effect 1.0, width 0.2,
+  angle 1.0, pow 2.0. The LUT curves (Lambert, Half-Lambert, MiiLUT02) are in the same file's
+  root object (curve data, still to decode) before the shading is applied.
