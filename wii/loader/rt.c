@@ -1741,6 +1741,9 @@ int rt_main(void)
 			{ 0x808d38dc, 0x7c065830, 0x38c00400 },
 			{ 0x80465ca0, 0x39600800, 0x39600200 },     /* font glyph cache 2048x2048 -> 512x512 (4 MB -> 256 KB) */
 			{ 0x80465cd0, 0x3908f000, 0x39004000 },     /* font work: 12 x 60 KB -> 12 x 16 KB per font (x3) */
+			{ 0x808ebe40, 0x5419d97e, 0x3b200001 },     /* framework calc every frame: the menu's status (GamePad missing, bit 2 of
+			                                                 its +0x368) set the framework's wait value after ~23 frames and the whole
+			                                                 scene logic stopped while drawing went on */
 			/* Mii plaza slot heaps: see plaza_mii_heaps (the first PLAZA_MIIS full size, the rest 4 KB / 2 KB) */
 			{ 0x8047639c, 0x83680000, 0x3b600400 },
 			{ 0x80476504, 0x83690000, 0x3b600100 },
