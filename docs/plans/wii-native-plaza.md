@@ -4,6 +4,15 @@ Decision (2027-01-01, user): stop running the Wii U menu's code on the Wii (wii/
 Rebuild the Wii U Menu's Mii Plaza as a native Wii homebrew app, written in C for the Wii's own
 hardware (Broadway CPU, Flipper/Hollywood GPU through GX), using the Wii U menu as the reference.
 
+## Rule (user, 2027-01-01)
+
+Never estimate. Every value (camera, positions, sizes, counts, colours, light, fog, timing) comes
+from the original menu code or data: read it from the disassembly/rpxrecomp output, from the
+menu's data files, or measure it by running the original code in the HLE harness
+(wii/tools/run_dol.py). Values that are not yet measured stay marked as such; no guessed layouts.
+The current preview layout (ring of cubes, Mii groups, camera, fog) is a placeholder and gets
+replaced by the measured values.
+
 ## Why
 
 The HLE port runs the Wii U menu unchanged and draws its GX2/R600 shaders in software: the picture
