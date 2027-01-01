@@ -265,3 +265,9 @@ class (0x8058xxxx) and how it is told about Miis, and the Olive code that pushes
 0x8058fcf0 (lis/addi). The function pointers in front of it (0x8058fb34, 0x8058f95c) put the Mii
 actor's code around 0x8058f000. Next: the function containing 0x8058fcf0 (model load), its class
 (constructor, vtable), who creates it, and where its Mii data comes from.
+- `LoungeMii` is the plaza Mii actor class: type-name getter 0x8058fcf0, vtable 0x80aa20cc,
+  constructor 0x805819cc/0x805819d0 (stores the vtable at 0x80581a00). The Mii holder registers
+  it as a child factory (0x805b6ca8 -> ctor; registration 0x805b6dd0 from 0x805b4400, 12 slots)
+  and the harness shows the LoungeMii constructors running: the 12 plaza Mii actors EXIST, they
+  just never get Mii data. Next: the LoungeMii methods (vtable 0x80aa20cc), which run, and which
+  one takes the Mii (FFLStoreData / character info) to build its FFL model.
