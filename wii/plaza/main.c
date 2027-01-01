@@ -19,6 +19,8 @@ float sinf(float x);
 float cosf(float x);
 float tanf(float x);
 float sqrtf(float x);
+int plat_sd_init(void);
+int plat_read(const char *path, void *dst, u32 max);
 
 /* ------------------------------------------------------------------------------------------ */
 /* video mode for GX's copy setup (libogc's TVNtsc480IntDf / TVNtsc480Prog / TVPal576IntDfScale) */
@@ -105,20 +107,150 @@ static void mtx_mul(Mtx r, Mtx a, Mtx b)
 	for (i = 0; i < 3; i++) for (j = 0; j < 4; j++) r[i][j] = t[i][j];
 }
 
+
+/* ------------------------------------------------------------------------------------------ */
+/* models from the SD card (wii/tools/bfres2wii.py: SD:/wiiu/plaza/<name>.wmdl, <name>_<i>.wtex) */
+/* ------------------------------------------------------------------------------------------ */
+static u8 *heap = (u8 *)0x90100000;                 /* MEM2 bump allocator (48 MB below IOS) */
+static void *alloc(u32 n) { void *p = heap; heap += (n + 31) & ~31u; return p; }
+
+struct shape { u32 nv, ni; s32 tex; f32 bb[6]; f32 *pos; s8 *nrm; u8 *col; f32 *uv; u16 *idx; };
+struct model { int ns, nt; struct shape sh[16]; GXTexObj tex[16]; int ok; };
+
+static void mkpath(char *o, const char *name, int tex)
+{
+	const char *pre = "wiiu/plaza/";
+	while (*pre) *o++ = *pre++;
+	while (*name) *o++ = *name++;
+	if (tex >= 0) { *o++ = '_'; if (tex >= 10) *o++ = (char)('0' + tex / 10); *o++ = (char)('0' + tex % 10); }
+	pre = tex >= 0 ? ".wtex" : ".wmdl";
+	while (*pre) *o++ = *pre++;
+	*o = 0;
+}
+
+static int load_model(struct model *m, const char *name)
+{
+	char path[80];
+	u8 *d = heap, *p;
+	int n, i;
+	mkpath(path, name, -1);
+	n = plat_read(path, d, 16 << 20);
+	if (n < 12 || d[0] != 'W' || d[1] != 'M') return 0;
+	alloc((u32)n);
+	m->ns = (int)*(u32 *)(d + 4); m->nt = (int)*(u32 *)(d + 8);
+	if (m->ns > 16) m->ns = 16;
+	if (m->nt > 16) m->nt = 16;
+	p = d + 12;
+	for (i = 0; i < m->ns; i++) {
+		struct shape *s = &m->sh[i];
+		u32 k;
+		s->nv = *(u32 *)p; s->ni = *(u32 *)(p + 4); s->tex = *(s32 *)(p + 8);
+		for (k = 0; k < 6; k++) s->bb[k] = *(f32 *)(p + 12 + 4 * k);
+		p += 36;
+		s->pos = (f32 *)p; p += s->nv * 12;
+		s->nrm = (s8 *)p; p += s->nv * 4;
+		s->col = p; p += s->nv * 4;
+		s->uv = (f32 *)p; p += s->nv * 8;
+		s->idx = (u16 *)p; p += s->ni * 2;
+		p = d + ((p - d + 31) & ~31);
+	}
+	for (i = 0; i < m->nt; i++) {
+		u8 *t = heap;
+		mkpath(path, name, i);
+		n = plat_read(path, t, 2 << 20);
+		if (n > 32 && t[0] == 'W' && t[1] == 'I') {
+			alloc((u32)n);
+			GX_InitTexObj(&m->tex[i], t + 32, *(u16 *)(t + 4), *(u16 *)(t + 6), t[8], GX_REPEAT, GX_REPEAT, GX_FALSE);
+			GX_InitTexObjFilterMode(&m->tex[i], GX_LINEAR, GX_LINEAR);
+		}
+	}
+	m->ok = 1;
+	return 1;
+}
+
+static void draw_model(struct model *m, int blend)
+{
+	int i;
+	u32 k;
+	for (i = 0; i < m->ns; i++) {
+		struct shape *s = &m->sh[i];
+		if (s->bb[1] == 0 && s->bb[4] == 0 && m->ns > 1) continue;   /* flat shadow / caustic quads */
+		GX_SetArray(GX_VA_POS, s->pos, 12);
+		GX_SetArray(GX_VA_NRM, s->nrm, 4);
+		GX_SetArray(GX_VA_CLR0, s->col, 4);
+		GX_SetArray(GX_VA_TEX0, s->uv, 8);
+		GX_InvVtxCache();
+		if (s->tex >= 0 && s->tex < m->nt) {
+			GX_LoadTexObj(&m->tex[s->tex], GX_TEXMAP0);
+			GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+			GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
+		} else {
+			GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+			GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+		}
+		GX_SetBlendMode(blend ? GX_BM_BLEND : GX_BM_NONE, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+		GX_SetZMode(GX_TRUE, GX_LEQUAL, blend ? GX_FALSE : GX_TRUE);
+		for (k = 0; k + 2 < s->ni; k += 3 * 21000) {
+			u32 n = s->ni - k < 3 * 21000 ? s->ni - k : 3 * 21000, j;
+			GX_Begin(GX_TRIANGLES, GX_VTXFMT0, (u16)n);
+			for (j = 0; j < n; j++) {
+				u16 v = s->idx[k + j];
+				GX_Position1x16(v); GX_Normal1x16(v); GX_Color1x16(v); GX_TexCoord1x16(v);
+			}
+			GX_End();
+		}
+	}
+}
+
 /* ------------------------------------------------------------------------------------------ */
 static u8 gx_fifo[256 * 1024] __attribute__((aligned(32)));
+
+static struct model m_sky, m_floor, m_cube0, m_cube1;
+static const f32 cube_place[6][3] = { { -220, -120, 0.4f }, { -60, -200, 0.1f }, { 110, -160, -0.2f },
+                                      { 250, -60, -0.5f }, { -280, 80, 0.7f }, { 180, 120, -0.6f } };
+
+static void set_model(Mtx view, f32 x, f32 y, f32 z, f32 ry, f32 sc)
+{
+	Mtx model, mv;
+	int i, j;
+	mtx_rot_y(model, ry);
+	for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) model[i][j] *= sc;
+	model[0][3] = x; model[1][3] = y; model[2][3] = z;
+	mtx_mul(mv, view, model);
+	GX_LoadPosMtxImm(mv, GX_PNMTX0);
+	for (i = 0; i < 3; i++) { mv[i][3] = 0; }
+	GX_LoadNrmMtxImm(mv, GX_PNMTX0);
+	GX_SetCurrentMtx(GX_PNMTX0);
+}
+
+static void lighting(Mtx view, u8 amb, GXColor tint)
+{
+	GXLightObj lo;
+	GXColor ac = { amb, amb, amb, 0xFF };
+	f32 lw[3] = { 3000, 8000, 5000 }, lv[3];
+	int i;
+	for (i = 0; i < 3; i++) lv[i] = view[i][0] * lw[0] + view[i][1] * lw[1] + view[i][2] * lw[2] + view[i][3];
+	GX_InitLightPos(&lo, lv[0], lv[1], lv[2]);
+	GX_InitLightColor(&lo, tint);
+	GX_LoadLightObj(&lo, GX_LIGHT0);
+	GX_SetChanAmbColor(GX_COLOR0A0, ac);
+	GX_SetChanCtrl(GX_COLOR0, GX_ENABLE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHT0, GX_DF_CLAMP, GX_AF_NONE);
+	GX_SetChanCtrl(GX_ALPHA0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+}
 
 int rt_main(void)
 {
 	GXColor bg = { 0xC8, 0xB4, 0xC8, 0xFF };        /* plaza lilac */
 	Mtx44 proj;
-	Mtx view, model, mv;
-	f32 cam[3] = { 0, 60, 160 }, at[3] = { 0, 0, 0 }, up[3] = { 0, 1, 0 }, ang = 0;
+	Mtx view;
+	f32 cam[3] = { 0, 380, 820 }, at[3] = { 0, 30, 0 }, up[3] = { 0, 1, 0 }, ang = 0;
 	u32 xfb;
+	int have;
 
 	plat_video_init();
 	mode_setup();
 	xfb = plat_xfb();
+	plat_sd_init();
 
 	GX_Init(gx_fifo, sizeof gx_fifo);
 	GX_SetCopyClear(bg, GX_MAX_Z24);
@@ -134,50 +266,81 @@ int rt_main(void)
 	GX_SetDispCopyGamma(GX_GM_1_0);
 	GX_CopyDisp((void *)xfb, GX_TRUE);
 
-	/* vertices: position f32 x3, colour RGBA8, sent directly */
-	GX_ClearVtxDesc();
-	GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
-	GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
-	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
-	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
-	GX_SetNumChans(1);
-	GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
-	GX_SetNumTexGens(0);
-	GX_SetNumTevStages(1);
-	GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
-	GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
-	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
-	GX_SetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR);
+	have = load_model(&m_floor, "LoungeFloor");
+	load_model(&m_sky, "LoungeVR");
+	load_model(&m_cube0, "Cube00");
+	load_model(&m_cube1, "Cube01");
 
-	mtx_perspective(proj, 45.0f, 640.0f / 480.0f, 1.0f, 5000.0f);
+	mtx_perspective(proj, 45.0f, 640.0f / 480.0f, 10.0f, 5000.0f);
 	GX_LoadProjectionMtx(proj, GX_PERSPECTIVE);
+	GX_SetNumChans(1);
+	GX_SetNumTexGens(1);
+	GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+	GX_SetNumTevStages(1);
 
 	for (;;) {
-		mtx_lookat(view, cam, at, up);
-		mtx_rot_y(model, ang);
-		mtx_mul(mv, view, model);
-		GX_LoadPosMtxImm(mv, GX_PNMTX0);
-		GX_SetCurrentMtx(GX_PNMTX0);
+		f32 c[3];
+		int i;
+		/* slow drift around the plaza, like the Wii U menu's idle camera */
+		c[0] = cam[0] + 120.0f * sinf(ang); c[1] = cam[1]; c[2] = cam[2] - 40.0f + 40.0f * cosf(ang);
+		mtx_lookat(view, c, at, up);
 
-		/* a ground quad and a triangle standing on it */
-		GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
-		GX_Position3f32(-80, 0, -80); GX_Color4u8(0xE8, 0xF8, 0xFF, 0xFF);
-		GX_Position3f32(80, 0, -80);  GX_Color4u8(0xE8, 0xF8, 0xFF, 0xFF);
-		GX_Position3f32(80, 0, 80);   GX_Color4u8(0xA8, 0xE0, 0xF0, 0xFF);
-		GX_Position3f32(-80, 0, 80);  GX_Color4u8(0xA8, 0xE0, 0xF0, 0xFF);
-		GX_End();
-		GX_Begin(GX_TRIANGLES, GX_VTXFMT0, 3);
-		GX_Position3f32(0, 50, 0);    GX_Color4u8(0xFF, 0x40, 0x40, 0xFF);
-		GX_Position3f32(-30, 0, 0);   GX_Color4u8(0x40, 0xFF, 0x40, 0xFF);
-		GX_Position3f32(30, 0, 0);    GX_Color4u8(0x40, 0x40, 0xFF, 0xFF);
-		GX_End();
+		if (have) {
+			GX_ClearVtxDesc();
+			GX_SetVtxDesc(GX_VA_POS, GX_INDEX16);
+			GX_SetVtxDesc(GX_VA_NRM, GX_INDEX16);
+			GX_SetVtxDesc(GX_VA_CLR0, GX_INDEX16);
+			GX_SetVtxDesc(GX_VA_TEX0, GX_INDEX16);
+			GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+			GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_NRM, GX_NRM_XYZ, GX_S8, 6);
+			GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+			GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+
+			{ GXColor w = { 0xFF, 0xF0, 0xFF, 0xFF }; lighting(view, 0xFF, w); }   /* sky: full ambient, lilac */
+			GX_SetChanCtrl(GX_COLOR0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+			set_model(view, c[0], 0, c[2], 0, 1.0f);
+			if (m_sky.ok) draw_model(&m_sky, 0);
+			{ GXColor w = { 0x90, 0x98, 0xA0, 0xFF }; lighting(view, 0xC0, w); }   /* floor: bright, icy */
+			set_model(view, 0, 0, 0, 0, 1.0f);
+			draw_model(&m_floor, 0);
+			{ GXColor w = { 0x80, 0x80, 0x88, 0xFF }; lighting(view, 0xB0, w); }
+			for (i = 0; i < 6; i++) {
+				struct model *m = (i % 3 == 0) ? &m_cube1 : &m_cube0;
+				if (!m->ok) continue;
+				set_model(view, cube_place[i][0], 24, cube_place[i][1], cube_place[i][2], 1.6f);
+				draw_model(m, 1);
+			}
+		} else {
+			/* no models on the SD card: the GX test picture */
+			Mtx model, mv;
+			GX_ClearVtxDesc();
+			GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+			GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+			GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+			GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+			GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+			GX_SetNumTexGens(0);
+			GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+			GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+			GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+			mtx_lookat(view, (f32[]){ 0, 60, 160 }, (f32[]){ 0, 0, 0 }, up);
+			mtx_rot_y(model, ang * 4);
+			mtx_mul(mv, view, model);
+			GX_LoadPosMtxImm(mv, GX_PNMTX0);
+			GX_SetCurrentMtx(GX_PNMTX0);
+			GX_Begin(GX_TRIANGLES, GX_VTXFMT0, 3);
+			GX_Position3f32(0, 50, 0);    GX_Color4u8(0xFF, 0x40, 0x40, 0xFF);
+			GX_Position3f32(-30, 0, 0);   GX_Color4u8(0x40, 0xFF, 0x40, 0xFF);
+			GX_Position3f32(30, 0, 0);    GX_Color4u8(0x40, 0x40, 0xFF, 0xFF);
+			GX_End();
+		}
 
 		GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
 		GX_SetColorUpdate(GX_TRUE);
 		GX_CopyDisp((void *)xfb, GX_TRUE);
 		gpu_finish();
 		wait_vsync();
-		ang += 0.02f;
+		ang += 0.004f;
 		(void)plat_keys;
 	}
 	return 0;

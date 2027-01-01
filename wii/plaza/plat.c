@@ -43,3 +43,30 @@ float sinf(float x)
 }
 float cosf(float x) { return sinf(x + 1.57079632679f); }
 float tanf(float x) { float c = cosf(x); return c == 0 ? 1e30f : sinf(x) / c; }
+
+/* SD card (FAT) from the loader */
+static void *mcpy(void *d, const void *s, u32 n) { u8 *a = d; const u8 *b = s; while (n--) *a++ = *b++; return d; }
+static void mset(void *d, int c, u32 n) { u8 *a = d; while (n--) *a++ = (u8)c; }
+static void flush_range(u32 a, u32 n) { u32 e = a + n; a &= ~31u; for (; a < e; a += 32) __asm__ volatile("dcbf 0,%0" ::"r"(a)); __asm__ volatile("sync"); }
+static void inval_range(u32 a, u32 n) { u32 e = a + n; a &= ~31u; for (; a < e; a += 32) __asm__ volatile("dcbi 0,%0" ::"r"(a)); __asm__ volatile("sync"); }
+#include "../loader/sd.c"
+
+static int sd_ok;
+int plat_sd_init(void)
+{
+	ipc_init();
+	sd_ok = sd_init() && fat_mount();
+	return sd_ok;
+}
+/* whole file into dst (at most max bytes); returns its size, or -1 */
+int plat_read(const char *path, void *dst, u32 max)
+{
+	struct fatfile f;
+	u32 cc = 0, ci = 0, n;
+	if (!sd_ok || !fat_lookup(path, &f) || f.isdir) return -1;
+	n = f.size < max ? f.size : max;
+	if (fat_read(&f, 0, n, dst, &cc, &ci) < (int)n) return -1;
+	dc_flush_range(dst, n);
+	return (int)f.size;
+}
+void plat_text(int x, int y, const char *s) { draw_text(x, y, s, 0xFFFFFFFF, 0, 600); }

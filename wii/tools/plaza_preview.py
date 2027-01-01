@@ -44,7 +44,7 @@ class Raster:
         self.col = np.zeros((H, W, 3), np.float32); self.col[:] = bg
         self.z = np.full((H, W), np.inf, np.float32)
 
-    def draw(self, shape, tex, mvp, model, light=(0.3, 0.8, 0.5), unlit=False, zwrite=True, alpha_blend=False):
+    def draw(self, shape, tex, mvp, model, light=(0.3, 0.8, 0.5), unlit=False, zwrite=True, alpha_blend=False, tint=(1, 1, 1)):
         p = np.c_[shape["pos"], np.ones(len(shape["pos"]))] @ mvp.T
         nrm = shape["nrm"] @ model[:3, :3].T
         ln = np.asarray(light) / np.linalg.norm(light)
@@ -89,7 +89,9 @@ class Raster:
             else:
                 c = np.ones(m.shape + (4,), np.float32)
             s = interp(shade[tri][:, None])[..., 0]
-            rgb = c[..., :3] * s[..., None]
+            vc = interp(shape["col"][tri])
+            c = c * vc
+            rgb = np.clip(c[..., :3] * s[..., None] * np.asarray(tint, np.float32), 0, 1)
             cb = self.col[y0:y1 + 1, x0:x1 + 1]
             if alpha_blend:
                 a = c[..., 3:4]
@@ -119,10 +121,10 @@ def main(src, outdir, png):
             r.draw(s, tex, proj @ view @ model, model, **kw)
 
     draw("LoungeVR", model_mtx(s=1.0), unlit=True, zwrite=False)
-    draw("LoungeFloor", model_mtx())
+    draw("LoungeFloor", model_mtx(), tint=(1.5, 1.6, 1.7))
     for i, (x, z, ry) in enumerate([(-220, -120, 0.4), (-60, -200, 0.1), (110, -160, -0.2), (250, -60, -0.5),
                                      (-280, 80, 0.7), (180, 120, -0.6)]):
-        draw("Cube01" if i % 3 == 0 else "Cube00", model_mtx(x, 24, z, ry, 1.6))
+        draw("Cube01" if i % 3 == 0 else "Cube00", model_mtx(x, 24, z, ry, 1.6), alpha_blend=True, tint=(1.2, 1.25, 1.3))
     img = Image.fromarray((np.clip(r.col, 0, 1) * 255).astype(np.uint8))
     img.save(png)
     print("wrote", png)

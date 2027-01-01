@@ -5,7 +5,8 @@ Usage: bfres2wii.py MODEL.szs OUTDIR [--preview out.png]
 
 Writes OUTDIR/<name>.wmdl: header "WMDL", u32 shape count, u32 texture count, then per shape
 (u32 vertex count, u32 index count, u32 texture index, f32 bbox[6]) followed by the data:
-positions f32 x3, normals s8 x3 (+pad), uv f32 x2 per vertex; u16 indices (triangles).
+positions f32 x3, normals s8 x3 (+pad), colour RGBA8, uv f32 x2 per vertex; u16 indices
+(triangles).
 Textures go to OUTDIR/<name>_<i>.wtex in the runtime's WIIT format (wiitex.py), RGB565 or
 RGB5A3, at most 256x256. Only the model's own data: Nintendo content stays on the user's SD card.
 """
@@ -127,6 +128,8 @@ def parse_ftex(d, o):
     data = d[rel(d, o + 0xB0):rel(d, o + 0xB0) + size]
     if fmt not in GX2_TEX:
         return name, None
+    if w <= 16 and h <= 16:        # tiny material masks: a flat white texture
+        return name, np.full((4, 4, 4), 255, np.uint8)
     img = gx2tex.decode(bytes(data), w, h, GX2_TEX[fmt], tile, swz)
     if fmt in (0x235,):        # BC5 snorm normal map: not used here
         return name, None
@@ -175,6 +178,7 @@ def convert(path, outdir, preview=None):
             shapes.append({
                 "name": sname, "pos": attrs["_p0"][:, :3], "nrm": attrs.get("_n0", np.zeros((nvert, 3)))[:, :3],
                 "uv": attrs.get("_u0", np.zeros((nvert, 2)))[:, :2], "idx": idx, "tex": tex_index.get(tname, -1),
+                "col": attrs.get("_c0", np.ones((nvert, 4)))[:, :4],
                 "texname": tname,
             })
     out = [b"WMDL", struct.pack(">II", len(shapes), len(tex_imgs))]
@@ -182,9 +186,10 @@ def convert(path, outdir, preview=None):
         p = s["pos"].astype(">f4")
         bb = list(p.min(0)) + list(p.max(0))
         out.append(struct.pack(">IIi6f", len(p), len(s["idx"]), s["tex"], *bb))
-        n = np.clip(np.round(s["nrm"] * 127), -127, 127).astype(np.int8)
+        n = np.clip(np.round(s["nrm"] * 64), -64, 64).astype(np.int8)        # GX S8 normals: 6 fraction bits
         n4 = np.zeros((len(p), 4), np.int8); n4[:, :3] = n
-        out += [p.tobytes(), n4.tobytes(), s["uv"].astype(">f4").tobytes(), s["idx"].astype(">u2").tobytes()]
+        col = np.clip(np.round(s["col"] * 255), 0, 255).astype(np.uint8)
+        out += [p.tobytes(), n4.tobytes(), col.tobytes(), s["uv"].astype(">f4").tobytes(), s["idx"].astype(">u2").tobytes()]
         pad = (-sum(len(x) for x in out)) & 31
         out.append(bytes(pad))
     open(os.path.join(outdir, base + ".wmdl"), "wb").write(b"".join(out))
