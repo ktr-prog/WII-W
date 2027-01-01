@@ -75,6 +75,12 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   Mii/cube placement need the launcher's own plaza path to run (replace plaza_start by it), or
   the camera controller's target selection read statically (preset table 0x80aa3680, 6 floats
   per entry: x?, target y, pitch deg, ?, distance, ?; entry 0 = intro pose).
+- Actors (same run, late frame): 11 LoungeCube actors (vtable 0x80aa1988 at actor+0x78, position
+  at vtable word + 4) all still at (0, 0, 0), scale 1: no cube placed; the cube positions depend
+  on the title list (MCP_TitleListByAppType is stubbed, the app grid removed) - to be measured
+  with titles supplied. 12 LoungeMii actors (vtable 0x80aa20cc): the one with a Mii (from
+  RFL_DB.dat) appears at (264.04, 0, -420.0), scale 1, and walks to (245.89, 0, -187.11)
+  (vtable word + 0x290); the other 11 have no Mii and stay at the origin.
 - Harness switches for measuring: NOPLAZACAM (original camera), NOBLOCKWIN, NOASSERT (menu
   asserts return).
 - Environment data (lights, fog, bloom, DOF): Common/Env/Men.szs -> Env.genvb (AAMP files

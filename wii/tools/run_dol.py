@@ -136,6 +136,15 @@ for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
     def _bp(u, a, s, d):
         n = globals().get("_bpn", 0) + 1; globals()["_bpn"] = n
         per = globals().setdefault("_bpper", {}); per[a] = per.get(a, 0) + 1
+        if os.environ.get("MEMFINDW") and n == int(os.environ.get("MEMFINDAT", "1")):   # MEMFINDW=word[,word]: where they are
+            import array
+            want = [int(x, 16) for x in os.environ["MEMFINDW"].split(",")]
+            for base in list(range(0x80000000, 0x81800000, 0x10000)) + list(range(0x90000000, 0x94000000, 0x10000)):
+                try: raw = bytes(u.mem_read(base, 0x10000))
+                except Exception: continue
+                wa = array.array("I", raw); wa.byteswap()
+                for k, w in enumerate(wa):
+                    if w in want: print(f"   word {w:#x} at {base + 4 * k:#x}", flush=True)
         if os.environ.get("MEMFINDF") and n == int(os.environ.get("MEMFINDAT", "1")):   # MEMFINDF=lo,hi: big-endian floats in [lo, hi]
             lo, hi = [float(x) for x in os.environ["MEMFINDF"].split(",")]
             import array
