@@ -7,8 +7,18 @@ import plaza_preview as P
 from PIL import Image
 P.W, P.H = 640, 360
 models = {n: P.convert('/tmp/origmodel/%s.szs' % n, '/tmp/wplaza') for n in ("LoungeVR", "LoungeFloor", "Cube00")}
-view = P.look_at((0, 95.46, 216.12), (0, 16.8, 0), (0, 1, 0))
-proj = P.perspective(10.0, 16 / 9, 10, 100000)
+# camera zoom levels: menu table 0x80aa3680, 5 entries of (target z offset, target y, pitch deg,
+# yaw per target x, distance, fovy); camera = target + rotX(-pitch) rotY(-k*x) (0, 0, distance)
+# (0x8059b5f0..0x8059b630, sead Quat::setRPY). Pan centre (0,0,0) as measured for the final level.
+LEVELS = [(0, 438.9, -19.2, 0, 1560, 15), (40, 14, 30, 0, 1950, 10), (-10, 7, 23, 0.025, 1400, 10),
+          (0, 18, 22.5, 0.02, 600, 10), (0, 16.8, 20, 0.03, 230, 10)]
+lvl = int(sys.argv[2]) if len(sys.argv) > 2 else 4
+dz, ty, pitch, _, dist, fovy = LEVELS[lvl]
+import math
+tgt = (0, ty, dz)
+eye = (0, ty + dist * math.sin(math.radians(pitch)), dz + dist * math.cos(math.radians(pitch)))
+view = P.look_at(eye, tgt, (0, 1, 0))
+proj = P.perspective(float(fovy), 16 / 9, 10, 100000)
 
 def nrm(v): v = np.asarray(v, float); return v / np.linalg.norm(v)
 # light map Field_Diff_00 (floor): (light colour * intensity, effect, pow, lut)

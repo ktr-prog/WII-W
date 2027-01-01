@@ -120,3 +120,18 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   N.L * 0.5 + 0.5 (Half-Lambert), L = -Direction, plus the hemisphere light mixed by N.Dir. The
   way effect/pow combine is read from the parameter names; the agl shader code is still to be
   checked for it (rim light not applied yet).
+
+### Camera zoom levels (decoded from code, 2027-01-01)
+- Parameter block 0x80b65074 (initializer 0x8059e0ec): 5 entries of 0xa0 bytes, one per zoom level.
+  Each entry gets: 6 floats from 0x80aa3680 (+4..+0x18), 11 floats from 0x80aa36f8 (+0x1c, pan
+  limits used by 0x8059b20c), 7 floats from 0x80aa37d4, fog start/end from 0x80aa3604, 8 floats from
+  0x80aa3860.
+- The 6 floats (0x8059b578..0x8059b630): target z offset, target y, pitch in degrees, yaw factor
+  (yaw = -factor * target x, in degrees), distance, fovy. Rotation: sead Quat::setRPY(-pitch, yaw, 0)
+  with 2^32/360 angle units (0x80aa33dc). There is no fixed yaw: the camera turns only when it pans
+  sideways.
+- Levels: 0 intro (0, 438.9, -19.2, 0, 1560, 15; fog -1000..2060); 1 overview (40, 14, 30, 0, 1950,
+  10); 2 (-10, 7, 23, 0.025, 1400, 10); 3 (0, 18, 22.5, 0.02, 600, 10); 4 close-up (0, 16.8, 20, 0.03,
+  230, 10). Levels 1-4 use fog 2160..2610 (the same as Env Fog_00).
+- The pan centre 0x8c..0x94 comes from the caller of 0x8059b720 (measured (0,0,0) at level 4). Still
+  open: who selects a level, and the meaning of the 7-float and 8-float tables.
