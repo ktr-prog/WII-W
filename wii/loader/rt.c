@@ -1915,9 +1915,12 @@ int rt_main(void)
 	scene3d_one();
 	if (!(sim && *(volatile u32 *)0x80003F34)) plaza_start();   /* harness NOPLAZASTART: off */
 	if (!(sim && *(volatile u32 *)0x80003F34)) { plaza_miis(); plaza_mii_heaps(); lookat_patch(); }
-	if (sim && *(volatile u32 *)0x80003F40 && *(u32 *)0x80462704 == 0x616b0002) {   /* harness NOBLOCKWIN: no "blocking window" status bit */
-		*(u32 *)0x80462704 = 0x60000000; flush_range(0x80462704, 4); icache_range(0x80462704, 4);
+	if (sim && *(volatile u32 *)0x80003F64 && *(u32 *)0x804480a0 == 0x7c641b78) {    /* harness NOASSERT: menu asserts return (measuring only) */
+		*(u32 *)0x804480a0 = 0x4e800020; flush_range(0x804480a0, 4); icache_range(0x804480a0, 4);
 	}
+	if (sim && *(volatile u32 *)0x80003F60 && *(u32 *)0x80481abc == 0x41820028) {   /* harness NOBLOCKWIN: the scene keeps its */
+		*(u32 *)0x80481abc = 0x48000028; flush_range(0x80481abc, 4); icache_range(0x80481abc, 4);   /* children running while the */
+	}                                                                                        /* launcher waits for its window */
 	if (!(sim && *(volatile u32 *)0x80003F28)) plaza_only();
 	if (sim && *(volatile u32 *)0x80003F30 && *(u32 *)0x805a5c8c == 0x880302e4) {   /* harness FORCEACT: lounge actors count as started */
 		*(u32 *)0x805a5c8c = 0x38600000; *(u32 *)0x805a5c90 = 0x4e800020;

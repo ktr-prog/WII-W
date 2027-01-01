@@ -59,7 +59,14 @@ readable source; it is a reference for logic, not code to compile for the Wii.
 - Floor model world matrix: identity (floor at y = 0, radius 500).
 - The scene stops after ~23 frames because the menu status bit 2 ("blocking window pending",
   0x80462704, from a launcher applet/dialog) makes the scene task pause its children (0x80481ac4).
-  Harness switch NOBLOCKWIN removes the bit; the launcher then runs on into an assert (0x58 at
-  0x8041a298 via 0x80641c4c): next step for measuring the final camera and the Mii/cube placement.
+  Harness NOBLOCKWIN keeps the children running (0x80481abc); then the launcher itself reaches its
+  plaza-enter state (0x80641c0x: 0x8061ee00 starts the plaza object at +0x18, 0x806411cc the next
+  step) and asserts (0x58, already started) because the loader's plaza_start did that step first.
+  Without plaza_start (NOPLAZASTART) the launcher asserts earlier. So the final camera and the
+  Mii/cube placement need the launcher's own plaza path to run (replace plaza_start by it), or
+  the camera controller's target selection read statically (preset table 0x80aa3680, 6 floats
+  per entry: x?, target y, pitch deg, ?, distance, ?; entry 0 = intro pose).
+- Harness switches for measuring: NOPLAZACAM (original camera), NOBLOCKWIN, NOASSERT (menu
+  asserts return).
 - Environment data (lights, fog, bloom, DOF): Common/Env/Men.szs -> Env.genvb (AAMP files
   env.baglenv, env.bagldof, env.baglblm, env.bgenv, lounge.baglcube ...): to be parsed.
