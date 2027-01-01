@@ -305,3 +305,26 @@ actor's code around 0x8058f000. Next: the function containing 0x8058fcf0 (model 
   plaza's Mii list (0x60 store data + 4).
 - Next: find the functions containing 0x804dff34 and 0x804e13f4, their objects and callers, and
   call one of them (thunk, like plaza_start) with store data from RFL_DB.dat (act.c rfl_to_ffl).
+
+## Miis reach the plaza (2027-01-01)
+
+- The lounge's Mii assigner (0x805b187c, object at Mii holder +0x308, called each frame from
+  0x805b5cd4) takes 0x188-byte records, one per Miiverse post, queued with
+  0x805b3268(assigner, record); 0x805b8a9c(record, seat, post, 0) builds a record from a post:
+  post+0x20 poster id (duplicates dropped), +0x24 Mii store data (0x60), +0x84/+0x88 types (0..6),
+  +0x90/+0xc8 the post text as two sead strings (pointer + vtable), +0xdc. Record: +0x100 type,
+  +0x104 id, +0x108 store data, +0x174/+0x178/+0x17c/+0x180, +0x184 flag.
+- The assigner then does everything itself: Mii list (assigner +0x28) add 0x804e12f4 -> slot
+  manager set-Mii 0x804dcb38 -> slot fill 0x80475fb4 -> model 0x804758d8 (FFL), waiting queue
+  +0x2c, hand-over 0x80582598(actor, index, list entry) to a LoungeMii, then its method at vtable
+  +0xa4 (0x805839e4).
+- Loader: HLE stub PLAZA_MII_ID on the holder's call queues a made-up post per Wii Mii once
+  (rt.c plaza_mii, act.c act_plaza_miis). Memory: slot heaps 0..PLAZA_MIIS-1 full size (0x50560),
+  the other 211 1 KB (plaza_mii_heaps); MiiWorkHeap 0x2A000 (a model build takes 0x28ccc);
+  Mii list heap (lr 0x804e0b60) 0xF000 (~29 KB per Mii); GroupMii 0x118000.
+- Verified in the harness: record queued, FFL model built, LoungeMii gets the Mii, no crash.
+- The extra Mii allocations ran the renderer heap out (all textures white); WIIT textures are now
+  sampled at most 64x64 on the Wii, the picture is back.
+- Not visible yet: the frame still has 37 draws (post effects, lilac background); the plaza's 3D
+  models (floor, cubes, Miis) are not drawn at all. Next: find why the diorama's models are not
+  drawn (render layer / camera / scene draw list), then the Mii should appear with them.
