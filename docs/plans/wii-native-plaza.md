@@ -135,3 +135,15 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   230, 10). Levels 1-4 use fog 2160..2610 (the same as Env Fog_00).
 - The pan centre 0x8c..0x94 comes from the caller of 0x8059b720 (measured (0,0,0) at level 4). Still
   open: who selects a level, and the meaning of the 7-float and 8-float tables.
+
+### Materials (FMAT, read by bfres2wii.material_info)
+- Render state: mode 1 opaque / 3 translucent; DB_DEPTH_CONTROL bit 2 = z write; CB_COLOR_CONTROL bit 8
+  = blend on; CB_BLEND_CONTROL src/dst (GX2 1 one, 4 src alpha, 5 1-src alpha).
+- Cube00: m_CoverBack, m_Icon opaque; m_CoverFront translucent, alpha blend, no z write, pass
+  xlu_indirect, transparency 0.75; m_Shadow translucent alpha blend, transparency 0.5; m_Caustics
+  translucent ADDITIVE (src alpha, one), transparency 0.503, emission 1.868.
+- LoungeFloor m_floor: opaque, tex_mtx0 rotation 0.7854 (45 degrees), albedo_tex_color (0.748,
+  0.824, 0.908), emission_color (0.4, 0.565, 0.6) x 1.25, specular 2.1, shadow_density 0.2.
+- Open: how the gsys shader combines albedo, emission, light map and transparency. Applying them by
+  their names overexposed the floor, so the preview uses only render state, texture SRT and fog until
+  the shader binary (Env/shader archive) is read.

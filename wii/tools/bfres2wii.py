@@ -216,6 +216,28 @@ def material_albedo(d, mat_off, _unused):
     return names[0] if names else None
 
 
+PARAM_SIZE = {4: 4, 12: 4, 13: 8, 14: 12, 15: 16, 30: 24}
+
+
+def material_info(d, fm):
+    """FMAT v3 render state (+0x20) and shader params (+0x38 dict, +0x3c data).
+    Render state: +0 mode (1 opaque, 3 translucent), +8 GX2 DB_DEPTH_CONTROL (bit 2 z write),
+    +0x14 CB_COLOR_CONTROL (bit 8 blend on), +0x1c CB_BLEND_CONTROL (src bits 0-4, dst bits 8-12;
+    GX2 blend 1 = one, 4 = src alpha, 5 = 1 - src alpha). Param entry: u8 type, u8, u16 data offset."""
+    rs = rel(d, fm + 0x20)
+    mode, depth, cctl, bctl = u32(d, rs), u32(d, rs + 8), u32(d, rs + 0x14), u32(d, rs + 0x1c)
+    src, dst = bctl & 0x1f, (bctl >> 8) & 0x1f
+    blend = None
+    if cctl & 0x100:
+        blend = "add" if (src, dst) == (4, 1) else "alpha" if (src, dst) == (4, 5) else "gx2:%d,%d" % (src, dst)
+    params, pdata = {}, rel(d, fm + 0x3c)
+    for pn, po in group(d, rel(d, fm + 0x38)):
+        typ, off = d[po], u16(d, po + 2)
+        n = PARAM_SIZE.get(typ, 4)
+        params[pn] = struct.unpack_from(">i" if typ == 4 else ">%df" % (n // 4), d, pdata + off)
+    return {"mode": mode, "zwrite": bool(depth & 4), "ztest": bool(depth & 2), "blend": blend, "params": params}
+
+
 def convert(path, outdir, preview=None):
     raw = open(path, "rb").read()
     d = yaz0_decompress(raw) if raw[:4] == b"Yaz0" else raw
@@ -265,6 +287,7 @@ def convert(path, outdir, preview=None):
                 "uv": attrs.get("_u0", np.zeros((nvert, 2)))[:, :2], "idx": idx, "tex": tex_index.get(tname, -1),
                 "col": attrs.get("_c0", np.ones((nvert, 4)))[:, :4],
                 "texname": tname,
+                "mat": material_info(d, mats[mat][1]) if mat < len(mats) else None,
             })
     out = [b"WMDL", struct.pack(">II", len(shapes), len(tex_imgs))]
     for s in shapes:

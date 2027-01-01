@@ -49,12 +49,15 @@ class Raster:
         self.col = np.zeros((H, W, 3), np.float32); self.col[:] = bg
         self.z = np.full((H, W), np.inf, np.float32)
 
-    def draw(self, shape, tex, mvp, model, light=(0.3, 0.8, 0.5), unlit=False, zwrite=True, alpha_blend=False, tint=(1, 1, 1)):
+    def draw(self, shape, tex, mvp, model, light=(0.3, 0.8, 0.5), unlit=False, zwrite=True, alpha_blend=False, tint=(1, 1, 1), additive=False, alpha_mul=1.0, add=(0, 0, 0), uvrot=0.0):
         p = np.c_[shape["pos"], np.ones(len(shape["pos"]))] @ mvp.T
         nrm = shape["nrm"] @ model[:3, :3].T
         ln = np.asarray(light) / np.linalg.norm(light)
         shade = np.clip(nrm @ ln, 0, 1) * 0.6 + 0.5 if not unlit else np.ones(len(p))
         uv = shape["uv"]
+        if uvrot:                                  # texture SRT rotation about the texture centre
+            cr, sr = np.cos(uvrot), np.sin(uvrot)
+            q = uv - 0.5; uv = np.c_[q[:, 0] * cr - q[:, 1] * sr, q[:, 0] * sr + q[:, 1] * cr] + 0.5
         idx = shape["idx"].reshape(-1, 3)
         th, tw = (tex.shape[:2] if tex is not None else (1, 1))
         for tri in idx:
@@ -96,11 +99,14 @@ class Raster:
             s = interp(shade[tri][:, None])[..., 0]
             vc = interp(shape["col"][tri])
             c = c * vc
-            rgb = np.clip(c[..., :3] * s[..., None] * np.asarray(tint, np.float32), 0, 1)
+            rgb = np.clip(c[..., :3] * s[..., None] * np.asarray(tint, np.float32) + np.asarray(add, np.float32), 0, 1)
             cb = self.col[y0:y1 + 1, x0:x1 + 1]
-            if alpha_blend:
-                a = c[..., 3:4]
-                m &= c[..., 3] > 0.02
+            if additive:
+                a = c[..., 3:4] * alpha_mul
+                cb[m] = np.clip(cb + rgb * a, 0, 1)[m]
+            elif alpha_blend:
+                a = c[..., 3:4] * alpha_mul
+                m &= a[..., 0] > 0.02
                 cb[m] = (rgb * a + cb * (1 - a))[m]
             else:
                 m &= c[..., 3] > 0.5

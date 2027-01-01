@@ -20,6 +20,18 @@ eye = (0, ty + dist * math.sin(math.radians(pitch)), dz + dist * math.cos(math.r
 view = P.look_at(eye, tgt, (0, 1, 0))
 proj = P.perspective(float(fovy), 16 / 9, 10, 100000)
 
+def matkw(s):
+    """draw options from the shape's FMAT (bfres2wii.material_info): render state and shader params.
+    Only the render state and the texture SRT are applied. Colours (albedo_tex_color, emission_color *
+    emission_intensity) and transparency wait for the shader binary: applying them by name guess
+    overexposed the floor, so they stay off until the combination is read from the shader."""
+    m = s.get("mat")
+    if not m: return {}
+    p = m["params"]
+    kw = {"zwrite": m["zwrite"], "alpha_blend": m["blend"] == "alpha", "additive": m["blend"] == "add",
+          "uvrot": p.get("tex_mtx0", (0,) * 6)[3]}
+    return kw
+
 def nrm(v): v = np.asarray(v, float); return v / np.linalg.norm(v)
 # light map Field_Diff_00 (floor): (light colour * intensity, effect, pow, lut)
 FIELD = [((1.0, 1.0, 1.0), 1.0, nrm((0.5, -0.7071, -0.5)), 1.15, 0.344, "Lambert"),          # Field_DirLgt_00
@@ -47,7 +59,8 @@ for name, lit in (("LoungeVR", False), ("LoungeFloor", True)):
             n = s["nrm"] / np.maximum(np.linalg.norm(s["nrm"], axis=1, keepdims=True), 1e-6)
             s["col"] = np.c_[lightmap(n), np.ones(len(n))]
         tex = texs[s["tex"]][1] if s["tex"] >= 0 else None
-        r.draw(s, tex, proj @ view, np.eye(4), unlit=True, zwrite=lit)
+        kw = matkw(s) if lit else {"zwrite": False}
+        r.draw(s, tex, proj @ view, np.eye(4), unlit=True, **kw)
 # cube: skeleton rest pose from Cube00.szs (locator1 at y 54.2: the cube floats), rigid bones baked
 # cube slots: diorama controller +0x330, 11 x vec3, read by 0x805ac668 for LoungeCube (measured)
 SLOTS = [(0, 0, 0), (-45.965, 0, 174.651), (-129.570, 0, 131.634), (-189.733, 0, -9.420),
@@ -56,9 +69,14 @@ SLOTS = [(0, 0, 0), (-45.965, 0, 174.651), (-129.570, 0, 131.634), (-189.733, 0,
 shapes, texs = models["Cube00"]
 for x, y, z in SLOTS:                      # rotation and float height: not measured yet (identity, y as measured)
     m = P.model_mtx(x, y, z, 0.0, 1.0)
-    for s in shapes:
-        if s["name"].startswith(("shadow", "caustics")):   # their blend modes (FMAT render state) not read yet
-            continue
+    # opaque first, then translucent by gsys_priority (FMAT render info); decals on the floor first
+    for s in sorted(shapes, key=lambda s: (s["mat"]["mode"] == 3, not s["name"].startswith(("shadow", "caustics")))):
         tex = texs[s["tex"]][1] if s["tex"] >= 0 else None
-        r.draw(s, tex, proj @ view @ m, m, alpha_blend=True, zwrite=not s["name"].startswith(("shadow", "caustics")))
+        r.draw(s, tex, proj @ view @ m, m, **matkw(s))
+# fog: Env Fog_00 / zoom-level table 0x80aa3604: linear, start 2160, end 2610 (level 0: -1000..2060), white
+fs, fe = (-1000, 2060) if lvl == 0 else (2160, 2610)
+A, B = proj[2, 2], proj[2, 3]
+dpt = np.where(np.isfinite(r.z), B / (r.z + A), 1e9)
+f = np.clip((dpt - fs) / (fe - fs), 0, 1)[..., None]
+r.col = r.col * (1 - f) + f
 Image.fromarray((np.clip(r.col, 0, 1) * 255).astype(np.uint8)).save(sys.argv[1])
