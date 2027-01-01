@@ -47,3 +47,19 @@ readable source; it is a reference for logic, not code to compile for the Wii.
    AccountMiiBodyMiddle; walking/idle animations from MiiAnim.
 5. **Plaza behaviour**: Miis walk in, wander, gather; camera moves; Wiimote pointer to pick a Mii;
    sounds/music.
+
+## Measured in the original (HLE harness, 2027-01-01)
+
+- Plaza camera (look-at camera at camera controller +0x7ec): intro starts at position
+  (0, -74.088, 1473.1), target (0, 438.9, 0), up (0, 1, 0) = preset table 0x80aa3680
+  (target y 438.9, pitch -19.2 deg, distance 1560). It interpolates towards a closer pose; in the
+  harness it was still moving when the scene stopped (last: position (0, 242.878, 743.641), target
+  (0, 180.662, 0)), so the final pose is not measured yet.
+- Projection: fovy 11.94 deg (focal 9.562), aspect 1.778, near 10, far 100000.
+- Floor model world matrix: identity (floor at y = 0, radius 500).
+- The scene stops after ~23 frames because the menu status bit 2 ("blocking window pending",
+  0x80462704, from a launcher applet/dialog) makes the scene task pause its children (0x80481ac4).
+  Harness switch NOBLOCKWIN removes the bit; the launcher then runs on into an assert (0x58 at
+  0x8041a298 via 0x80641c4c): next step for measuring the final camera and the Mii/cube placement.
+- Environment data (lights, fog, bloom, DOF): Common/Env/Men.szs -> Env.genvb (AAMP files
+  env.baglenv, env.bagldof, env.baglblm, env.bgenv, lounge.baglcube ...): to be parsed.

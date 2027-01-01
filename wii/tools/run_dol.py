@@ -47,6 +47,8 @@ if os.environ.get("SURFLOG"): uc.mem_write(0x80003F10, struct.pack(">I", 1))
 if os.environ.get("OPENBT"): uc.mem_write(0x80003F40, os.environ["OPENBT"].encode()[:31] + b"\0")
 if os.environ.get("SHADERLOG"): uc.mem_write(0x80003F18, struct.pack(">I", 1))
 if os.environ.get("SCENESIZE"): uc.mem_write(0x80003F24, struct.pack(">I", int(os.environ["SCENESIZE"], 16)))
+if os.environ.get("NOBLOCKWIN"): uc.mem_write(0x80003F40, struct.pack(">I", 1))
+if os.environ.get("NOPLAZACAM"): uc.mem_write(0x80003F3C, struct.pack(">I", 1))
 if os.environ.get("HEAPLOG"): uc.mem_write(0x80003F20, struct.pack(">I", 1))
 if os.environ.get("NORENDER"): uc.mem_write(0x80003F14, struct.pack(">I", 1))
 if os.environ.get("SCENEBIG"): uc.mem_write(0x80003F1C, struct.pack(">I", 0x53434E42))   # GroupScene: 64 MB at 0x94000000

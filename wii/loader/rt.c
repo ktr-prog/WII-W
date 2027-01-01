@@ -1226,7 +1226,7 @@ static u64 lookat(u32 *a)
 	const float *p = (const float *)(a[0] + 0x34), *t = (const float *)(a[0] + 0x40), *u = (const float *)(a[0] + 0x4c);
 	float *m = (float *)a[1], z[3], x[3], y[3], l;
 	int i;
-	if (plaza_state[0] && a[0] == plaza_state[0] + 0x7ec) {   /* the plaza camera: our own place, above */
+	if (plaza_state[0] && a[0] == plaza_state[0] + 0x7ec && !(sim && *(volatile u32 *)0x80003F3C)) {   /* plaza camera: own place (harness NOPLAZACAM: off) */
 		float *c = (float *)(a[0] + 0x34);                     /* the floor, looking down about 25 degrees */
 		for (i = 0; i < 9; i++) c[i] = plaza_cam[i];
 	}
@@ -1239,7 +1239,7 @@ static u64 lookat(u32 *a)
 	if (l <= 0) return 0;
 	l = rsqrtf_(l); x[0] *= l; x[1] *= l; x[2] *= l;
 	y[0] = z[1] * x[2] - z[2] * x[1]; y[1] = z[2] * x[0] - z[0] * x[2]; y[2] = z[0] * x[1] - z[1] * x[0];
-	if (plaza_state[0] && a[0] == plaza_state[0] + 0x7ec) {   /* plaza: the projection is a 12 degree telephoto */
+	if (plaza_state[0] && a[0] == plaza_state[0] + 0x7ec && !(sim && *(volatile u32 *)0x80003F3C)) {   /* plaza: the projection is a 12 degree telephoto */
 		for (i = 0; i < 3; i++) { x[i] *= PLAZA_ZOOM; y[i] *= PLAZA_ZOOM; }   /* (set by the launcher): scaling x and y */
 	}                                                         /* of the view widens it to about 45 degrees */
 	for (i = 0; i < 3; i++) { m[i] = x[i]; m[4 + i] = y[i]; m[8 + i] = z[i]; }
@@ -1915,6 +1915,9 @@ int rt_main(void)
 	scene3d_one();
 	if (!(sim && *(volatile u32 *)0x80003F34)) plaza_start();   /* harness NOPLAZASTART: off */
 	if (!(sim && *(volatile u32 *)0x80003F34)) { plaza_miis(); plaza_mii_heaps(); lookat_patch(); }
+	if (sim && *(volatile u32 *)0x80003F40 && *(u32 *)0x80462704 == 0x616b0002) {   /* harness NOBLOCKWIN: no "blocking window" status bit */
+		*(u32 *)0x80462704 = 0x60000000; flush_range(0x80462704, 4); icache_range(0x80462704, 4);
+	}
 	if (!(sim && *(volatile u32 *)0x80003F28)) plaza_only();
 	if (sim && *(volatile u32 *)0x80003F30 && *(u32 *)0x805a5c8c == 0x880302e4) {   /* harness FORCEACT: lounge actors count as started */
 		*(u32 *)0x805a5c8c = 0x38600000; *(u32 *)0x805a5c90 = 0x4e800020;
