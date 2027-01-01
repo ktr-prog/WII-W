@@ -133,6 +133,17 @@ for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
     def _bp(u, a, s, d):
         n = globals().get("_bpn", 0) + 1; globals()["_bpn"] = n
         per = globals().setdefault("_bpper", {}); per[a] = per.get(a, 0) + 1
+        if os.environ.get("MEMFINDF") and n == int(os.environ.get("MEMFINDAT", "1")):   # MEMFINDF=lo,hi: big-endian floats in [lo, hi]
+            lo, hi = [float(x) for x in os.environ["MEMFINDF"].split(",")]
+            import array
+            for base in list(range(0x80000000, 0x81800000, 0x10000)) + list(range(0x90000000, 0x94000000, 0x10000)):
+                try: raw = bytes(u.mem_read(base, 0x10000))
+                except Exception: continue
+                fl = array.array("f", raw); fa = array.array("f", raw); fa.byteswap()
+                for k, f in enumerate(fa):
+                    if lo <= f <= hi: print(f"   float {f:.3f} at {base + 4 * k:#x}", flush=True)
+                for k, f in enumerate(fl):
+                    if lo <= f <= hi: print(f"   float(le) {f:.3f} at {base + 4 * k:#x}", flush=True)
         if os.environ.get("BPONCE") and per[a] > int(os.environ["BPONCE"]): return   # BPONCE: hits shown per address
         if os.environ.get("BPSAVE") and n == int(os.environ.get("BPSAVEAT", "1")):
             ad, ln = [int(x, 16) for x in os.environ["BPSAVE"].split(",")]

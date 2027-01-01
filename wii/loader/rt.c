@@ -917,6 +917,7 @@ static void olive_guard(void)
 static u32 lyt_thunk[5] __attribute__((aligned(32)));
 #define LYT_COPY_ID 0x7F01
 #define PLAZA_MII_ID 0x7F02
+#define LOOKAT_ID 0x7F03
 static u32 lyt_copy_stub[2] __attribute__((aligned(32)));
 static u64 lyt_copy(u32 *a);
 /* Entry pools of the title list scene objects (0x80577a4c(?, ?, count)) are sized for 300 titles;
@@ -1213,6 +1214,46 @@ static u32 plaza_str[2] __attribute__((aligned(32)));          /* empty text */
 static u32 plaza_rec[0x188 / 4] __attribute__((aligned(32)));  /* the record (queueing copies it) */
 static int plaza_mii_done;
 int act_plaza_miis(u8 *out, int max);
+/* Our own look-at camera: sead::LookAtCamera's matrix update (0x80840cdc(camera, Matrix34f *out);
+   camera +0x34 position, +0x40 target, +0x4c up) came out rolled by 180 degrees here, which put
+   the plaza's floor off the picture. This one builds the view matrix directly:
+   z = normalize(pos - at), x = normalize(up x z), y = z x x; rows x, y, z with -dot(row, pos). */
+static u32 lookat_stub[2] __attribute__((aligned(32)));
+static const float plaza_cam[9] = { 0.0f, 420.0f, 566.0f,  0.0f, 40.0f, -250.0f,  0.0f, 1.0f, 0.0f };   /* position, target, up */
+static u64 lookat(u32 *a)
+{
+	const float *p = (const float *)(a[0] + 0x34), *t = (const float *)(a[0] + 0x40), *u = (const float *)(a[0] + 0x4c);
+	float *m = (float *)a[1], z[3], x[3], y[3], l;
+	int i;
+	if (plaza_state[0] && a[0] == plaza_state[0] + 0x7ec) {   /* the plaza camera: our own place, above */
+		float *c = (float *)(a[0] + 0x34);                     /* the floor, looking down about 25 degrees */
+		for (i = 0; i < 9; i++) c[i] = plaza_cam[i];
+	}
+	z[0] = p[0] - t[0]; z[1] = p[1] - t[1]; z[2] = p[2] - t[2];
+	l = z[0] * z[0] + z[1] * z[1] + z[2] * z[2];
+	if (l <= 0) return 0;                                 /* position == target: keep the old matrix */
+	l = rsqrtf_(l); z[0] *= l; z[1] *= l; z[2] *= l;
+	x[0] = u[1] * z[2] - u[2] * z[1]; x[1] = u[2] * z[0] - u[0] * z[2]; x[2] = u[0] * z[1] - u[1] * z[0];
+	l = x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
+	if (l <= 0) return 0;
+	l = rsqrtf_(l); x[0] *= l; x[1] *= l; x[2] *= l;
+	y[0] = z[1] * x[2] - z[2] * x[1]; y[1] = z[2] * x[0] - z[0] * x[2]; y[2] = z[0] * x[1] - z[1] * x[0];
+	for (i = 0; i < 3; i++) { m[i] = x[i]; m[4 + i] = y[i]; m[8 + i] = z[i]; }
+	m[3] = -(x[0] * p[0] + x[1] * p[1] + x[2] * p[2]);
+	m[7] = -(y[0] * p[0] + y[1] * p[1] + y[2] * p[2]);
+	m[11] = -(z[0] * p[0] + z[1] * p[1] + z[2] * p[2]);
+	return 0;
+}
+static void lookat_patch(void)
+{
+	u32 e = 0x80840cdc;
+	if (*(u32 *)e != 0x7c0802a6 || *(u32 *)(e + 4) != 0x9421ffc8) { LOG("!! look-at camera pattern not found"); return; }
+	lookat_stub[0] = 0x39600000 | LOOKAT_ID;                                    /* li r11, id */
+	lookat_stub[1] = 0x48000000 | ((H->base - (u32)&lookat_stub[1]) & 0x03FFFFFC);
+	flush_range((u32)lookat_stub, 8); icache_range((u32)lookat_stub, 8);
+	*(u32 *)e = 0x48000000 | (((u32)lookat_stub - e) & 0x03FFFFFC);           /* b stub (returns to the caller) */
+	flush_range(e, 4); icache_range(e, 4);
+}
 static u64 plaza_mii(u32 *a)
 {
 	if (!plaza_mii_done && a[0]) {
@@ -1467,6 +1508,7 @@ u64 hle_dispatch(u32 id, u32 *a, double *f, u32 *stk)
 	if (id == GROUP_STUB_ID) return group_create(a, ((u32 *)stk)[-1]);
 	if (id == LYT_COPY_ID) return lyt_copy(a);
 	if (id == PLAZA_MII_ID) return plaza_mii(a);
+	if (id == LOOKAT_ID) return lookat(a);
 	hle_fn fn = 0;
 	const char *name;
 	ncalls++;
@@ -1865,7 +1907,7 @@ int rt_main(void)
 	if (!bigmem) dyntex_token();
 	scene3d_one();
 	if (!(sim && *(volatile u32 *)0x80003F34)) plaza_start();   /* harness NOPLAZASTART: off */
-	if (!(sim && *(volatile u32 *)0x80003F34)) { plaza_miis(); plaza_mii_heaps(); }
+	if (!(sim && *(volatile u32 *)0x80003F34)) { plaza_miis(); plaza_mii_heaps(); lookat_patch(); }
 	if (!(sim && *(volatile u32 *)0x80003F28)) plaza_only();
 	if (sim && *(volatile u32 *)0x80003F30 && *(u32 *)0x805a5c8c == 0x880302e4) {   /* harness FORCEACT: lounge actors count as started */
 		*(u32 *)0x805a5c8c = 0x38600000; *(u32 *)0x805a5c90 = 0x4e800020;
