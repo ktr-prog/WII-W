@@ -258,3 +258,10 @@ Done: plaza started without the launcher, unpaused, TV picture right (background
 and Mii database from RFL_DB.dat. Open: the plaza's Miis come from Miiverse topics pushed in by
 the Olive module; no local path found yet. Candidates to follow: the cLoungeMii users, the cube
 class (0x8058xxxx) and how it is told about Miis, and the Olive code that pushes topic entries.
+
+## 2027-01-01: the plaza Mii actor
+
+"cLoungeMii" is a model/resource name ("LoungeMii" at 0x80aa1c3c, next to "skl_root"), used at
+0x8058fcf0 (lis/addi). The function pointers in front of it (0x8058fb34, 0x8058f95c) put the Mii
+actor's code around 0x8058f000. Next: the function containing 0x8058fcf0 (model load), its class
+(constructor, vtable), who creates it, and where its Mii data comes from.
