@@ -106,15 +106,17 @@ class Raster:
 
 def main(src, outdir, png):
     models = {}
-    for n in ("LoungeVR", "LoungeFloor", "Cube00", "Cube01"):
+    for n in ("LoungeVR", "LoungeFloor", "Cube00", "Cube01", "MiiBodyMiddle"):
         models[n] = convert(os.path.join(src, n + ".szs"), outdir)
     view = look_at((0, 380, 820), (0, 30, 0), (0, 1, 0))
     proj = perspective(45, W / H, 10, 5000)
     r = Raster((0.78, 0.71, 0.78))
 
-    def draw(name, model, **kw):
+    def draw(name, model, only=None, **kw):
         shapes, texs = models[name]
         for s in shapes:
+            if only and s["model"] not in only:
+                continue
             if s["name"].startswith(("shadow", "caustics")):
                 continue
             tex = texs[s["tex"]][1] if s["tex"] >= 0 else None
@@ -125,6 +127,13 @@ def main(src, outdir, png):
     for i, (x, z, ry) in enumerate([(-220, -120, 0.4), (-60, -200, 0.1), (110, -160, -0.2), (250, -60, -0.5),
                                      (-280, 80, 0.7), (180, 120, -0.6)]):
         draw("Cube01" if i % 3 == 0 else "Cube00", model_mtx(x, 24, z, ry, 1.6), alpha_blend=True, tint=(1.2, 1.25, 1.3))
+    # Miis: body (MiiBodyMiddle, rigid-skinned, baked to its rest pose) and the stand-in head (MiiFace)
+    colours = [(0.9, 0.2, 0.2), (0.2, 0.5, 0.9), (0.3, 0.8, 0.3), (0.95, 0.75, 0.2), (0.7, 0.3, 0.8), (1.0, 0.5, 0.7)]
+    for i, (x, z, ry) in enumerate([(-140, 40, 0.3), (-20, 90, -0.1), (90, 30, -0.4), (0, -40, 0.0),
+                                     (200, -10, -0.7), (-230, -30, 0.6)]):
+        body = "MaleBody" if i % 2 == 0 else "FemaleBody"
+        draw("MiiBodyMiddle", model_mtx(x, 0, z, ry, 3.2), only=(body,), tint=colours[i])
+        draw("MiiBodyMiddle", model_mtx(x, 12 * 3.2, z, ry, 3.2), only=("MiiFace",), tint=(1.35, 1.15, 1.0))
     img = Image.fromarray((np.clip(r.col, 0, 1) * 255).astype(np.uint8))
     img.save(png)
     print("wrote", png)

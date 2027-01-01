@@ -49,7 +49,7 @@ GX2_ATTR = {   # format -> (numpy dtype, count, normalise divisor)
     0x811: ("f4", 3, None), 0x80d: ("f4", 2, None), 0x813: ("f4", 4, None), 0x806: ("f4", 1, None),
     0x80f: ("f2", 4, None), 0x808: ("f2", 2, None),
     0x20a: ("i1", 4, 127.0), 0x204: ("i1", 2, 127.0), 0x00a: ("u1", 4, 255.0), 0x004: ("u1", 2, 255.0),
-    0x007: ("u2", 2, 65535.0), 0x207: ("i2", 2, 32767.0),
+    0x007: ("u2", 2, 65535.0), 0x207: ("i2", 2, 32767.0), 0x100: ("u1", 1, None), 0x104: ("u1", 2, None),
 }
 
 
@@ -117,6 +117,44 @@ def parse_fshp(d, o):
     return name, mat, fvtx, idx
 
 
+
+def parse_fskl(d, o):
+    """-> (bone world matrices 4x4 list, rigid/smooth matrix index -> bone list)"""
+    flags = u32(d, o + 4)
+    nb = u16(d, o + 8)
+    ba, il = rel(d, o + 0x14), rel(d, o + 0x18)
+    nidx = u16(d, o + 0xA) + u16(d, o + 0xC)
+    local, parent = [], []
+    for b in range(nb):
+        e = ba + 0x70 * b
+        par = struct.unpack_from(">h", d, e + 6)[0]
+        sc = struct.unpack_from(">3f", d, e + 0x14)
+        r = struct.unpack_from(">4f", d, e + 0x20)
+        t = struct.unpack_from(">3f", d, e + 0x30)
+        if flags & 0x1000:                      # euler XYZ (radians)
+            cx, sx, cy, sy, cz, sz = np.cos(r[0]), np.sin(r[0]), np.cos(r[1]), np.sin(r[1]), np.cos(r[2]), np.sin(r[2])
+            rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+            ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
+            rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
+            rm = rz @ ry @ rx
+        else:                                   # quaternion x, y, z, w
+            x, y, z, w = r
+            rm = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                           [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                           [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+        m = np.eye(4); m[:3, :3] = rm * np.asarray(sc); m[:3, 3] = t
+        local.append(m); parent.append(par)
+    world = []
+    for b in range(nb):
+        m = local[b]
+        p_ = parent[b]
+        while 0 <= p_ < nb:
+            m = local[p_] @ m
+            p_ = parent[p_]
+        world.append(m)
+    idx = [u16(d, il + 2 * i) for i in range(nidx)] if il else []
+    return world, idx
+
 GX2_TEX = {0x1a: 9, 0x41a: 9, 0x31: 12, 0x431: 12, 0x32: 13, 0x432: 13, 0x33: 14, 0x433: 14,
            0x34: 15, 0x234: 15, 0x35: 17, 0x235: 17, 0x01: 0, 0x07: 3, 0x08: 5}
 
@@ -175,8 +213,22 @@ def convert(path, outdir, preview=None):
             if "_p0" not in attrs:
                 continue
             tname = material_albedo(d, mats[mat][1], None) if mat < len(mats) else None
+            world, midx = parse_fskl(d, rel(d, mo + 0xC))
+            skin_count, skin_bone = d[so + 0x16], u16(d, so + 0x14)
+            pos, nrm = attrs["_p0"][:, :3].astype(np.float64), attrs.get("_n0", np.zeros((nvert, 3)))[:, :3]
+            if skin_count == 1 and "_i0" in attrs:              # rigid skinning: vertices in bone space
+                bi = attrs["_i0"][:, 0].astype(int)
+                for v in range(nvert):
+                    m = world[midx[bi[v]]] if bi[v] < len(midx) else np.eye(4)
+                    pos[v] = m[:3, :3] @ pos[v] + m[:3, 3]
+                    nrm[v] = m[:3, :3] @ nrm[v]
+            elif skin_count == 0 and skin_bone < len(world):    # whole shape on one bone
+                m = world[skin_bone]
+                pos = pos @ m[:3, :3].T + m[:3, 3]
+                nrm = nrm @ m[:3, :3].T
+            attrs["_p0"], attrs["_n0"] = pos, nrm
             shapes.append({
-                "name": sname, "pos": attrs["_p0"][:, :3], "nrm": attrs.get("_n0", np.zeros((nvert, 3)))[:, :3],
+                "model": mname, "name": sname, "pos": attrs["_p0"][:, :3], "nrm": attrs.get("_n0", np.zeros((nvert, 3)))[:, :3],
                 "uv": attrs.get("_u0", np.zeros((nvert, 2)))[:, :2], "idx": idx, "tex": tex_index.get(tname, -1),
                 "col": attrs.get("_c0", np.ones((nvert, 4)))[:, :4],
                 "texname": tname,
