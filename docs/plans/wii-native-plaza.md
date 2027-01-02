@@ -202,3 +202,10 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   (0x805b187c) is a state machine that brings in one Mii at a time (states 1/2 around 0x804e14ec /
   0x804e16f4, Mii model build); if the next Mii waits for the previous ones to arrive, the frozen
   walk explains why no more come in. Next: find why they do not move (walk update / delta time).
+- Mii spawn points are random: LoungeMii init (0x80583dec) calls 0x805b5d04(holder, out, target),
+  which draws sead::Random numbers (0x80854a64 on the global random at *(0x80b8a56c)) scaled by
+  2^-32 (0x80aa4f9c) into [-1, 1) and combines them with constants from 0x80aa4f94..0x80aa503c
+  (0, 1, -1, 2, 1.2, 420, 200, 440, 400, 520, 30, 2.5, 350, 0.5) and the camera state
+  (holder+0x2e8 -> +0x300: +0xb0 compared with 1.2 and 2.5, +0x94), a count from 0x805b13c0
+  (list, -13) / 30 clamped to 1. So the two measured positions are one random sample; the plaza must
+  port this function (to do), not copy positions. Spawn position is written at 0x80583e0c (+0x7c).
