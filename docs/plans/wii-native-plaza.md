@@ -280,3 +280,6 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   it asks 0x805b66a8(holder, ...); only a result >= 0 moves it to state 1. With the countdown
   shortened (harness POKE=805b6778:38600002, new run_dol POKE switch) the active Mii still stayed
   in state 0 up to frame 60: the gate is 0x805b66a8, not the countdown.
+  0x805b66a8 returns holder+0x438 - 26, so a Mii leaves state 0 once the holder's counter +0x438
+  reaches 26 (0x805b66b4 compares the same counter with 90). Holder in the BIGMEM run: 0xae1ecc04
+  (+0x438 = 0xae1ed03c). Next: what increments it.
