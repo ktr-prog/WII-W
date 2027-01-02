@@ -251,3 +251,8 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   at 0x80587508 because bit 0x2 of +0x27c is set, so no move vector is computed (it stays (0, 0, 0))
   and +0x2e4 counts down (-1, -2, ...). So the Miis are held by a state flag, not by a stopped
   animation. Next: who sets / clears +0x27c bit 0x2 (writers listed by grep on the PS disassembly).
+- +0x27c is rebuilt by 0x80583034..0x805831cc from state fields: bit 0x2 (in 0xab / 0x4ab) comes
+  from +0x288/+0x289 bytes, +0x2e8 == 4 or 5, or +0x3b4 != 0. For the idle (empty) LoungeMiis the
+  function runs with those fields 0; for the active Mii 0xae1f2280 it did not hit within ~15
+  minutes (BPIF), so its +0x27c comes from elsewhere (0x80583ac0/0x80583b48 init or 0x8059e5a0
+  copy). Still open.
