@@ -223,3 +223,8 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   parts of a spring/damper step. The values called "targets" above ((292.076, 0, -166.767),
   (245.894, 0, -187.114)) are such displacements from a first update, not positions. GX5 placed
   two Miis there: wrong; from aeee227 on the Miis use the ported spawn points only.
+- Position update (found with paired-single decoding): 0x80587618..0x805876ac adds a move vector
+  to +0x7c/+0x80/+0x84. The move vector comes from 0x80586a04 or 0x8058744c (chosen by a state
+  word) plus a decaying push at +0x370/+0x378 (x 0x80aa1e84 each update); +0x428/+0x430 sum the
+  moves; +0x334 is smoothed speed (distance / +0x338). In the harness none of these ran (position
+  only written at spawn), so the walk is to be ported from 0x80586a04 / 0x8058744c.
