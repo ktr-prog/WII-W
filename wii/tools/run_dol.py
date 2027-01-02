@@ -135,6 +135,10 @@ from unicorn import UC_HOOK_CODE
 for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
     def _bp(u, a, s, d):
         n = globals().get("_bpn", 0) + 1; globals()["_bpn"] = n
+        if n == 1 and os.environ.get("POKE"):       # POKE=addr:word[,addr:word]: code patches once the menu runs (measuring only)
+            for pk in os.environ["POKE"].split(","):
+                pa, pv = [int(x, 16) for x in pk.split(":")]
+                u.mem_write(pa, struct.pack(">I", pv)); print(f"POKE {pa:#x} = {pv:#x}", flush=True)
         per = globals().setdefault("_bpper", {}); per[a] = per.get(a, 0) + 1
         if os.environ.get("MEMFINDW") and n in [int(x) for x in os.environ.get("MEMFINDAT", "1").split(",")]:   # MEMFINDW=word[,word]: where they are
             import array

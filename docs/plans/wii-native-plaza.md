@@ -276,3 +276,7 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   when +0x48c == 0 the function skips all movement (0x8058a964 -> 0x8058b228). In the harness
   (~2 updates per minute with 12 Miis) the 20 s never pass, and +0x48c stayed 0. Next: writers of
   +0x48c, and what happens when the countdown reaches 0 (walk-in 0x8058afc0?).
+- +0x48c is the LoungeMii move state (0..4). 0x8058b968..: in state 0, for Mii types (+0x268) 2/3
+  it asks 0x805b66a8(holder, ...); only a result >= 0 moves it to state 1. With the countdown
+  shortened (harness POKE=805b6778:38600002, new run_dol POKE switch) the active Mii still stayed
+  in state 0 up to frame 60: the gate is 0x805b66a8, not the countdown.
