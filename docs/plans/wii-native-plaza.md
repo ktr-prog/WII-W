@@ -197,3 +197,8 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   spawn (328.313, 0, -499.255) -> target (292.076, 0, -166.767) and spawn (264.039, 0, -450.930)
   -> target (245.894, 0, -187.114) (the earlier single-Mii target). The spawn z seen earlier
   (-420) was mid-walk. Whether more Miis come in later (in turns, or held back) is still open.
+- Later snapshot (hit 700, about frame 200+): still only those 2 Miis, both still at their spawn
+  points although the targets are set: in the harness the LoungeMiis do not walk. The assigner
+  (0x805b187c) is a state machine that brings in one Mii at a time (states 1/2 around 0x804e14ec /
+  0x804e16f4, Mii model build); if the next Mii waits for the previous ones to arrive, the frozen
+  walk explains why no more come in. Next: find why they do not move (walk update / delta time).
