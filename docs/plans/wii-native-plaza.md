@@ -239,3 +239,11 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   checks the owner's position (+0x7c/+0x84) against a box (consts 0x80aa3ccc..0x80aa3ce0) and
   looks up a grid cell via 0x8059efec(global 0x80b556c0 +0x5440, x-r, x+r, z-r, z+r): a navigation
   grid. Goal (+0x70) and path step (0x8058ee48) to read next.
+- Correction: 0x8058ee48 is not a path step. It blends a weight +0x5c by +/-0.05 per update and
+  writes the owner's position (+0x7c..) to +0x60 and a point from the Mii model (vcall +0x7c on a
+  skeleton entry, e.g. a joint) to +0x70: an attention / look-at target, not navigation.
+- Likely reason the Miis stand still in the harness: the position update skips when the move
+  vector is (0, 0) (0x80587608..0x80587614), and the move vector is the animation's root motion;
+  if the Mii animation does not advance in the harness, nothing moves. Check the animation frame
+  of a LoungeMii (motion object +0x2dc) in a run; if it is stuck, fix that in the harness and
+  measure the walks instead of porting the whole AI blind.
