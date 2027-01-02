@@ -261,3 +261,8 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   wrong: the update does take the move path, but neither 0x80586a04 nor 0x8058744c was called -
   the motion object's mode (0x805a3d48, out at r1+0x14) is neither 0 nor 1, so the move vector
   stays 0. Next: read 0x805a3d48 and find what mode the motion object is in and why.
+- 0x805a3d48 (motion mode): mode 2 whenever motion+0x18 != 0, and 0x805a367c sets +0x18 when the
+  Mii's position is outside the navigation box x, z in [-400, 400] (with radius 6). The spawn
+  points have z about -420..-570, so a freshly spawned Mii is outside the grid: mode 2, no grid
+  move vector. Its way in must come from the push vector +0x370/+0x378 (added at 0x805875b4..) or
+  another state; in the harness that push stays 0. Next: writers of +0x370/+0x378.
