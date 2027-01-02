@@ -271,3 +271,8 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   below 0x80aa1ec8), then calls the update 0x805874a4. Likely the walk-in from the spawn point
   into the navigation box. Next: which state runs it, where +0xa0 (heading) and +0x2a4 (start
   speed) come from, and why the harness Miis never enter that state.
+- LoungeMii state function 0x8058a828 (runs every update): +0x2d8 is a countdown set at spawn from
+  0x805b6778 = 0x4b0 (1200 updates = 20 s at 60 fps) and decremented each update (0x8058a94c);
+  when +0x48c == 0 the function skips all movement (0x8058a964 -> 0x8058b228). In the harness
+  (~2 updates per minute with 12 Miis) the 20 s never pass, and +0x48c stayed 0. Next: writers of
+  +0x48c, and what happens when the countdown reaches 0 (walk-in 0x8058afc0?).
