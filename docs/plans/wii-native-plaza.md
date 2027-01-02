@@ -247,3 +247,7 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   if the Mii animation does not advance in the harness, nothing moves. Check the animation frame
   of a LoungeMii (motion object +0x2dc) in a run; if it is stuck, fix that in the harness and
   measure the walks instead of porting the whole AI blind.
+- Measured (BIGMEM 12 Miis): the LoungeMii update 0x805874a4 runs every frame, but takes the branch
+  at 0x80587508 because bit 0x2 of +0x27c is set, so no move vector is computed (it stays (0, 0, 0))
+  and +0x2e4 counts down (-1, -2, ...). So the Miis are held by a state flag, not by a stopped
+  animation. Next: who sets / clears +0x27c bit 0x2 (writers listed by grep on the PS disassembly).
