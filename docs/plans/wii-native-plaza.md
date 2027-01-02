@@ -228,3 +228,9 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   word) plus a decaying push at +0x370/+0x378 (x 0x80aa1e84 each update); +0x428/+0x430 sum the
   moves; +0x334 is smoothed speed (distance / +0x338). In the harness none of these ran (position
   only written at spawn), so the walk is to be ported from 0x80586a04 / 0x8058744c.
+- Move vector: the LoungeMii's motion object (+0x2dc; updated by 0x805a367c, mode from 0x805a3d48)
+  supplies it. Mode 1 (0x8058744c): motion +0x38..+0x40 x const 0x80aa1e2c (root motion of the
+  playing animation). Mode 0 (0x80586a04, ~650 instructions): motion +0x2c..+0x34 as base, then
+  adjustments against another Mii (locked via +0x25c, lwarx/stwcx), one random draw, limits from
+  0x80aa1c60..0x80aa1e9c. So the walking speed is the animation's root motion (Walk00_l), and the
+  direction / goal is decided in the motion object (0x805a367c) - next to read.
