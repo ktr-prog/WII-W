@@ -256,3 +256,8 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   function runs with those fields 0; for the active Mii 0xae1f2280 it did not hit within ~15
   minutes (BPIF), so its +0x27c comes from elsewhere (0x80583ac0/0x80583b48 init or 0x8059e5a0
   copy). Still open.
+- WATCH on the active Mii (0xae1f2280): +0x27c ends as 0x328 (bit 0x2 clear), written by
+  0x805831cc via 0x8058bb4c every update; +0x2e8 and +0x3b4 stay 0. So the hold reading above was
+  wrong: the update does take the move path, but neither 0x80586a04 nor 0x8058744c was called -
+  the motion object's mode (0x805a3d48, out at r1+0x14) is neither 0 nor 1, so the move vector
+  stays 0. Next: read 0x805a3d48 and find what mode the motion object is in and why.
