@@ -209,3 +209,11 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   (holder+0x2e8 -> +0x300: +0xb0 compared with 1.2 and 2.5, +0x94), a count from 0x805b13c0
   (list, -13) / 30 clamped to 1. So the two measured positions are one random sample; the plaza must
   port this function (to do), not copy positions. Spawn position is written at 0x80583e0c (+0x7c).
+- Spawn ported (tools/plaza_mii_spawn.py, wii/plaza/main.c mii_spawn_all). Inputs measured at
+  0x805b5d04 (BIGMEM 12-Mii run): no target (r5 = 0), cam+0xb0 = 0 and cam+0x94 = 0 (branch
+  c < 1.2: extra 200, k 2, base 420), count 11. Result: x in [-550, 550], z about -420 -/+ 73 - 73
+  (behind the ring; the z = -74..-270 cases are |x| > 350 at the sides). The two measured spawns fit.
+  sead::Random seeding (init formula) not yet read from the code; the menu seeds from the clock.
+- Walk/AI: 0x8057ef9c is a large state machine with many random draws (0x80854a64) and calls
+  (0x8058dbb8, 0x8058e4b0, 0x8058df84, 0x80582fa4, 0x80583414, ...); it sets the walk target
+  (+0x290/+0x298 at 0x8057fa74). Not ported yet; in the harness the Miis do not walk.

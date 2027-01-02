@@ -215,11 +215,33 @@ static void draw_model(struct model *m, int pass)
 static u8 gx_fifo[256 * 1024] __attribute__((aligned(32)));
 
 static struct model m_sky, m_floor, m_cube0, m_male;
-/* LoungeMii positions measured in the original (harness, actor vtable 0x80aa20cc, position +4),
-   scale 1; facing not measured (drawn unrotated). Body: MaleBody in the Wait00_l idle pose. */
-/* 12-Mii harness run, about frame 120: 2 LoungeMiis active, drawn at their walk targets (+0x290) */
-static const f32 mii_pos[][3] = { { 292.076f, 0, -166.767f }, { 245.894f, 0, -187.114f } };
-#define N_MIIS (int)(sizeof mii_pos / sizeof mii_pos[0])
+/* LoungeMiis: spawn points from the menu's code (0x805b5d04, see tools/plaza_mii_spawn.py):
+   sead::Random xorshift128, zoom 0 / cam+0x94 0 / count 11 as measured. Walk not ported yet. */
+#define N_MIIS 12
+static f32 mii_pos[N_MIIS][3];
+static u32 rs[4];
+static u32 rnd_u32(void)
+{
+	u32 x = rs[0], w = rs[3], t = x ^ (x << 11);
+	rs[0] = rs[1]; rs[1] = rs[2]; rs[2] = w;
+	rs[3] = (w ^ (w >> 19)) ^ (t ^ (t >> 8));
+	return rs[3];
+}
+static f32 rnd_f(void) { return (f32)rnd_u32() * 2.3283064365386963e-10f; }
+static void mii_spawn_all(u32 seed)
+{
+	u32 v = seed; int i;
+	for (i = 0; i < 4; i++) { v = 0x6C078965u * (v ^ (v >> 30)) + (u32)i + 1; rs[i] = v; }
+	for (i = 0; i < N_MIIS; i++) {
+		f32 a = rnd_f() * 2 - 1, b = rnd_f() * 2 - 1;
+		f32 spread = 200.0f * (11.0f / 30.0f), zb = 0.0f - 420.0f;   /* zoom < 1.2: extra 200, k 2 */
+		f32 h = sqrtf(rnd_f() * 0.9999f + 0.0001f);                    /* exp(0.5 * log(u)) */
+		f32 z = b * h * spread + zb, x = a * (350.0f + 200.0f), over = (x < 0 ? -x : x) - 350.0f;
+		z -= spread;
+		if (over > 0) z += 2.0f * over;
+		mii_pos[i][0] = x; mii_pos[i][1] = 0; mii_pos[i][2] = z;
+	}
+}
 /* cube slots: diorama controller +0x330, 11 x vec3, read by 0x805ac668 (measured in the original) */
 static const f32 cube_slot[11][3] = { { 0, 0, 0 }, { -45.965f, 0, 174.651f }, { -129.570f, 0, 131.634f },
 	{ -189.733f, 0, -9.420f }, { -129.570f, 0, -131.634f }, { -45.965f, 0, -174.651f }, { 45.965f, 0, -174.651f },
@@ -294,6 +316,7 @@ int rt_main(void)
 	for (int k = 0; k < m_sky.ns; k++) m_sky.sh[k].flags &= ~4u;   /* sky as background (placement not measured) */
 	load_model(&m_cube0, "Cube00");
 	load_model(&m_male, "MaleBody");
+	mii_spawn_all(plat_ticks());
 
 	GX_SetNumChans(1);
 	GX_SetNumTexGens(1);

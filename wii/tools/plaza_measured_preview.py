@@ -12,12 +12,11 @@ import bfres2wii as BW
 BW.ANIM, BW.ANIM_FILE, BW.ONLY_MODELS = "Wait00_l", "/tmp/origmodel/MiiAnim.szs", {"MaleBody"}
 models["MaleBody"] = P.convert('/tmp/origmodel/MiiBodyMiddle.szs', '/tmp/wplaza')
 BW.ANIM = BW.ANIM_FILE = BW.ONLY_MODELS = None
-# LoungeMii positions measured in the harness (vtable 0x80aa20cc, position at +4), scale 1.
-# Facing: not measured yet (drawn facing +z).
-# 12-Mii run (hit 400, about frame 120): 2 of 12 LoungeMiis active, spawn -> walk target (+0x290):
-# (328.313, 0, -499.255) -> (292.076, 0, -166.767); (264.039, 0, -450.930) -> (245.894, 0, -187.114).
-# Drawn at their walk targets; the other 10 had not come in by then.
-MIIS = [(292.076, 0, -166.767), (245.894, 0, -187.114)]
+# LoungeMiis: spawn points from the ported menu code (plaza_mii_spawn.py, 0x805b5d04), 12 Miis
+# (count 11 as measured). The walk to their targets (AI at 0x8057ef9c) is not ported yet.
+import plaza_mii_spawn as SP
+_rnd = SP.SeadRandom(1)
+MIIS = [SP.spawn(_rnd) for _ in range(12)]
 # camera zoom levels: menu table 0x80aa3680, 5 entries of (target z offset, target y, pitch deg,
 # yaw per target x, distance, fovy); camera = target + rotX(-pitch) rotY(-k*x) (0, 0, distance)
 # (0x8059b5f0..0x8059b630, sead Quat::setRPY). Pan centre (0,0,0) as measured for the final level.
