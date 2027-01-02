@@ -1294,7 +1294,7 @@ static void plaza_mii_heaps(void)
 	for (k = 0; k < 2; k++) {
 		u32 e = site[k], *t = plaza_heap_thunk[k];
 		if (*(u32 *)e != load[k]) { LOG("!! plaza Mii heap pattern not found"); continue; }
-		t[0] = 0x289E0000 | PLAZA_MIIS;                                 /* cmplwi cr1, r30, N */
+		t[0] = 0x289E0000 | (sim ? PLAZA_MIIS_SIM : PLAZA_MIIS);        /* cmplwi cr1, r30, N */
 		t[1] = 0x4084000c;                                             /* bge cr1, +12 */
 		t[2] = load[k];                                                /* lwzx r27, size array */
 		t[3] = 0x48000000 | ((e + 4 - (u32)&t[3]) & 0x03FFFFFC);

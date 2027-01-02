@@ -214,7 +214,11 @@ static void draw_model(struct model *m, int pass)
 /* ------------------------------------------------------------------------------------------ */
 static u8 gx_fifo[256 * 1024] __attribute__((aligned(32)));
 
-static struct model m_sky, m_floor, m_cube0;
+static struct model m_sky, m_floor, m_cube0, m_male;
+/* LoungeMii positions measured in the original (harness, actor vtable 0x80aa20cc, position +4),
+   scale 1; facing not measured (drawn unrotated). Body: MaleBody in the Wait00_l idle pose. */
+static const f32 mii_pos[][3] = { { 245.89f, 0, -187.11f } };
+#define N_MIIS (int)(sizeof mii_pos / sizeof mii_pos[0])
 /* cube slots: diorama controller +0x330, 11 x vec3, read by 0x805ac668 (measured in the original) */
 static const f32 cube_slot[11][3] = { { 0, 0, 0 }, { -45.965f, 0, 174.651f }, { -129.570f, 0, 131.634f },
 	{ -189.733f, 0, -9.420f }, { -129.570f, 0, -131.634f }, { -45.965f, 0, -174.651f }, { 45.965f, 0, -174.651f },
@@ -288,6 +292,7 @@ int rt_main(void)
 	load_model(&m_sky, "LoungeVR");
 	for (int k = 0; k < m_sky.ns; k++) m_sky.sh[k].flags &= ~4u;   /* sky as background (placement not measured) */
 	load_model(&m_cube0, "Cube00");
+	load_model(&m_male, "MaleBody");
 
 	GX_SetNumChans(1);
 	GX_SetNumTexGens(1);
@@ -336,6 +341,10 @@ int rt_main(void)
 			}
 			set_model(view, 0, 0, 0, 0, 1.0f);
 			draw_model(&m_floor, 0);
+			for (i = 0; i < N_MIIS && m_male.ok; i++) {
+				set_model(view, mii_pos[i][0], mii_pos[i][1], mii_pos[i][2], 0, 1.0f);
+				draw_model(&m_male, 0);
+			}
 			for (pass = 0; pass < 3; pass++)
 				for (i = 0; i < 11; i++) {
 					if (!m_cube0.ok) break;
