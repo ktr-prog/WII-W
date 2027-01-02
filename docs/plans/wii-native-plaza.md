@@ -266,3 +266,8 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   points have z about -420..-570, so a freshly spawned Mii is outside the grid: mode 2, no grid
   move vector. Its way in must come from the push vector +0x370/+0x378 (added at 0x805875b4..) or
   another state; in the harness that push stays 0. Next: writers of +0x370/+0x378.
+- Another position writer, 0x8058afc0..0x8058b0cc (state function around 0x8058af00): moves the
+  Mii along its forward vector +0xa0/+0xa8 by speed +0x2a4 (speed x 0x80aa1f5c per update, stops
+  below 0x80aa1ec8), then calls the update 0x805874a4. Likely the walk-in from the spawn point
+  into the navigation box. Next: which state runs it, where +0xa0 (heading) and +0x2a4 (start
+  speed) come from, and why the harness Miis never enter that state.
