@@ -234,3 +234,8 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   adjustments against another Mii (locked via +0x25c, lwarx/stwcx), one random draw, limits from
   0x80aa1c60..0x80aa1e9c. So the walking speed is the animation's root motion (Walk00_l), and the
   direction / goal is decided in the motion object (0x805a367c) - next to read.
+- Motion object update 0x805a367c(obj, r4): calls 0x8058ee48(obj+0x28 owner, obj+0x60, obj+0x70,
+  out, f1 = obj+0x5c, f2 = const 0x80aa3cdc) (step along a path from +0x60 towards +0x70 ?), then
+  checks the owner's position (+0x7c/+0x84) against a box (consts 0x80aa3ccc..0x80aa3ce0) and
+  looks up a grid cell via 0x8059efec(global 0x80b556c0 +0x5440, x-r, x+r, z-r, z+r): a navigation
+  grid. Goal (+0x70) and path step (0x8058ee48) to read next.
