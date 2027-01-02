@@ -136,22 +136,26 @@ for bp in [int(x, 16) for x in os.environ.get("BP", "").split(",") if x]:
     def _bp(u, a, s, d):
         n = globals().get("_bpn", 0) + 1; globals()["_bpn"] = n
         per = globals().setdefault("_bpper", {}); per[a] = per.get(a, 0) + 1
-        if os.environ.get("MEMFINDW") and n == int(os.environ.get("MEMFINDAT", "1")):   # MEMFINDW=word[,word]: where they are
+        if os.environ.get("MEMFINDW") and n in [int(x) for x in os.environ.get("MEMFINDAT", "1").split(",")]:   # MEMFINDW=word[,word]: where they are
             import array
             want = [int(x, 16) for x in os.environ["MEMFINDW"].split(",")]
-            for base in list(range(0x80000000, 0x81800000, 0x10000)) + list(range(0x90000000, 0x94000000, 0x10000)):
-                try: raw = bytes(u.mem_read(base, 0x10000))
+            print(f"MEMFIND at hit {n}", flush=True)
+            hi = 0xCC000000 if os.environ.get("BIGMEM") else 0x94000000     # BIGMEM heaps lie above 64 MB of MEM2
+            for base in list(range(0x80000000, 0x81800000, 0x100000)) + list(range(0x90000000, hi, 0x100000)):
+                try: raw = bytes(u.mem_read(base, 0x100000))
                 except Exception: continue
-                wa = array.array("I", raw); wa.byteswap()
-                for k, w in enumerate(wa):
-                    if w in want:
-                        print(f"   word {w:#x} at {base + 4 * k:#x}", flush=True)
-                        for spec in [x for x in os.environ.get("MEMFINDDUMP", "").split(";") if x]:   # off,nfloats
-                            o, nf = [int(x, 0) for x in spec.split(",")]
-                            try:
-                                fv = struct.unpack(">%df" % nf, bytes(u.mem_read(base + 4 * k + o, 4 * nf)))
-                                print(f"      +{o:#x}: " + " ".join(f"{x:.3f}" for x in fv), flush=True)
-                            except Exception: pass
+                for w in want:
+                    pat = struct.pack(">I", w); i = raw.find(pat)
+                    while i >= 0:
+                        if i % 4 == 0:
+                            print(f"   word {w:#x} at {base + i:#x}", flush=True)
+                            for spec in [x for x in os.environ.get("MEMFINDDUMP", "").split(";") if x]:   # off,nfloats
+                                o, nf = [int(x, 0) for x in spec.split(",")]
+                                try:
+                                    fv = struct.unpack(">%df" % nf, bytes(u.mem_read(base + i + o, 4 * nf)))
+                                    print(f"      +{o:#x}: " + " ".join(f"{x:.3f}" for x in fv), flush=True)
+                                except Exception: pass
+                        i = raw.find(pat, i + 1)
         if os.environ.get("MEMFINDF") and n == int(os.environ.get("MEMFINDAT", "1")):   # MEMFINDF=lo,hi: big-endian floats in [lo, hi]
             lo, hi = [float(x) for x in os.environ["MEMFINDF"].split(",")]
             import array

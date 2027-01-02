@@ -192,3 +192,8 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   the materials name Field_LmSet_00, the preview uses the "gsys_default" set.
 - 12-Mii placement run (harness, /tmp/sd12 overlay, BIGMEM): about 30 minutes per 60 frames with
   12 Miis; the lookat breakpoint did not reach 100 hits by frame 200, so no placement yet.
+- 12-Mii run (BIGMEM, /tmp/sd12, lookat BP, MEMFINDAT=130,250,400; MEMFINDW now scans BIGMEM memory
+  with bytes.find): 12 LoungeMii actors exist early; by hit 400 (about frame 120) only 2 are active:
+  spawn (328.313, 0, -499.255) -> target (292.076, 0, -166.767) and spawn (264.039, 0, -450.930)
+  -> target (245.894, 0, -187.114) (the earlier single-Mii target). The spawn z seen earlier
+  (-420) was mid-walk. Whether more Miis come in later (in turns, or held back) is still open.

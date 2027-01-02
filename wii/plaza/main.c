@@ -217,7 +217,8 @@ static u8 gx_fifo[256 * 1024] __attribute__((aligned(32)));
 static struct model m_sky, m_floor, m_cube0, m_male;
 /* LoungeMii positions measured in the original (harness, actor vtable 0x80aa20cc, position +4),
    scale 1; facing not measured (drawn unrotated). Body: MaleBody in the Wait00_l idle pose. */
-static const f32 mii_pos[][3] = { { 245.89f, 0, -187.11f } };
+/* 12-Mii harness run, about frame 120: 2 LoungeMiis active, drawn at their walk targets (+0x290) */
+static const f32 mii_pos[][3] = { { 292.076f, 0, -166.767f }, { 245.894f, 0, -187.114f } };
 #define N_MIIS (int)(sizeof mii_pos / sizeof mii_pos[0])
 /* cube slots: diorama controller +0x330, 11 x vec3, read by 0x805ac668 (measured in the original) */
 static const f32 cube_slot[11][3] = { { 0, 0, 0 }, { -45.965f, 0, 174.651f }, { -129.570f, 0, 131.634f },

@@ -14,7 +14,10 @@ models["MaleBody"] = P.convert('/tmp/origmodel/MiiBodyMiddle.szs', '/tmp/wplaza'
 BW.ANIM = BW.ANIM_FILE = BW.ONLY_MODELS = None
 # LoungeMii positions measured in the harness (vtable 0x80aa20cc, position at +4), scale 1.
 # Facing: not measured yet (drawn facing +z).
-MIIS = [(245.89, 0, -187.11)]
+# 12-Mii run (hit 400, about frame 120): 2 of 12 LoungeMiis active, spawn -> walk target (+0x290):
+# (328.313, 0, -499.255) -> (292.076, 0, -166.767); (264.039, 0, -450.930) -> (245.894, 0, -187.114).
+# Drawn at their walk targets; the other 10 had not come in by then.
+MIIS = [(292.076, 0, -166.767), (245.894, 0, -187.114)]
 # camera zoom levels: menu table 0x80aa3680, 5 entries of (target z offset, target y, pitch deg,
 # yaw per target x, distance, fovy); camera = target + rotX(-pitch) rotY(-k*x) (0, 0, distance)
 # (0x8059b5f0..0x8059b630, sead Quat::setRPY). Pan centre (0,0,0) as measured for the final level.
@@ -26,7 +29,7 @@ import math
 tgt = (0, ty, dz)
 if lvl == 9:   # inspection view (not an original camera): level-4 angle, distance 60, aimed at the first Mii
     dz, ty, pitch, dist, fovy = 0, 7, 20, 60, 30
-    tgt = (245.89, ty, -187.11)
+    tgt = (268.985, ty, -176.94)
     eye = (tgt[0], ty + dist * math.sin(math.radians(pitch)), tgt[2] + dist * math.cos(math.radians(pitch)))
 if lvl != 9:
     eye = (0, ty + dist * math.sin(math.radians(pitch)), dz + dist * math.cos(math.radians(pitch)))
