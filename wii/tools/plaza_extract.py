@@ -16,7 +16,10 @@ from bfres2wii import convert  # noqa: E402
 import plaza_light  # noqa: E402
 bfres2wii.LIGHT = plaza_light.light   # the original gsys_default lighting, baked per vertex
 
-MODELS = ("LoungeFloor", "LoungeVR", "Cube00", "Cube01")
+MODELS = ("LoungeFloor", "LoungeVR", "Cube00", "Cube01", "MiiBodyMiddle")
+# Mii body: the LoungeMii state table (0x80b643f4) starts in state 0 = Wait00_l; its frame-0 pose
+# from MiiAnim. MaleBody/FemaleBody per Mii gender; the full-detail models (the _lod ones not used).
+MII_ANIM = "Wait00_l"
 
 
 def main(content, sd):
@@ -31,6 +34,15 @@ def main(content, sd):
                 p = os.path.join(tmp, base + ".szs")
                 open(p, "wb").write(data)
                 print(base)
+                if base == "MiiBodyMiddle":
+                    anim = [d for n, d, _ in arc.files if n and n.endswith("/MiiAnim.szs")][0]
+                    ap = os.path.join(tmp, "MiiAnim.szs"); open(ap, "wb").write(anim)
+                    for body in ("MaleBody", "FemaleBody"):
+                        bfres2wii.ANIM, bfres2wii.ANIM_FILE, bfres2wii.ONLY_MODELS = MII_ANIM, ap, {body}
+                        q = os.path.join(tmp, body + ".szs"); open(q, "wb").write(data)
+                        convert(q, out)
+                    bfres2wii.ANIM = bfres2wii.ANIM_FILE = bfres2wii.ONLY_MODELS = None
+                    continue
                 convert(p, out)
     print("written to", out)
 

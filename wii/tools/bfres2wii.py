@@ -122,6 +122,7 @@ def parse_fshp(d, o):
 POSE = {}          # bone name -> extra rotation about z (radians), e.g. arms down
 ANIM = None        # FSKA name whose base values (frame 0 pose) replace the bones' rest transforms
 ANIM_FILE = None   # .szs/.bfres holding that FSKA (default: the model's own file)
+ONLY_MODELS = None  # optional set of FMDL names to convert (e.g. {"MaleBody"})
 _ANIM_BASE = {}
 
 
@@ -272,6 +273,8 @@ def convert(path, outdir, preview=None):
         tex_imgs.append((n, img))
     shapes = []
     for mname, mo in models:
+        if ONLY_MODELS and mname not in ONLY_MODELS:
+            continue
         fvtx_arr = rel(d, mo + 0x10)
         mats = group(d, rel(d, mo + 0x18))
         for sname, so in group(d, rel(d, mo + 0x14)):

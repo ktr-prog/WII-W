@@ -178,3 +178,17 @@ readable source; it is a reference for logic, not code to compile for the Wii.
   verified). Implemented in tools/plaza_light.py; the preview lights per vertex with it and
   plaza_extract.py bakes it into the Wii vertex colours at half scale (TEV x2, WMD2 flag bit 4).
 - Sky (LoungeVR) placement relative to the camera: not measured; drawn as background.
+
+### Miis (2027-01-02)
+- LoungeMii animation state table 0x80b643f4 (entries of 6 words: name, blend frames, ...): state 0
+  Wait00_l (20), FallDown00_o, BlowOut00_o, Walk00_l (10), Run00-02_l, Tired00_l, Relax00_o,
+  Scratch00_o, then Wait00_l..Wait16_l. The idle pose is Wait00_l frame 0 (MiiAnim.szs).
+- MiiBodyMiddle has FemaleBody, FemaleBody_lod, MaleBody, MaleBody_lod (height about 13 at scale 1)
+  and MiiFace (placeholder faceline/hair; real heads come from FFL). plaza_extract.py writes
+  MaleBody and FemaleBody posed with Wait00_l. When the _lod models are used is not read yet.
+- Body material: env set Field_LmSet_00 (like all plaza materials, which also name light maps
+  Field_Diff_00 / FieldMiiDiff / LoungeSkyDiff); body albedo texture is a tiny white mask, the
+  favourite colour must come from the (missing) barista shader (gsys_i_color0?). Conflict to resolve:
+  the materials name Field_LmSet_00, the preview uses the "gsys_default" set.
+- 12-Mii placement run (harness, /tmp/sd12 overlay, BIGMEM): about 30 minutes per 60 frames with
+  12 Miis; the lookat breakpoint did not reach 100 hits by frame 200, so no placement yet.
