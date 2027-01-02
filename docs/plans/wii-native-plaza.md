@@ -217,3 +217,9 @@ readable source; it is a reference for logic, not code to compile for the Wii.
 - Walk/AI: 0x8057ef9c is a large state machine with many random draws (0x80854a64) and calls
   (0x8058dbb8, 0x8058e4b0, 0x8058df84, 0x80582fa4, 0x80583414, ...); it sets the walk target
   (+0x290/+0x298 at 0x8057fa74). Not ported yet; in the harness the Miis do not walk.
+- CORRECTION: +0x290/+0x298 is not a walk target. At 0x8057f944..0x8057fa78 (decoded with paired
+  singles) the LoungeMii stores its previous position at +0x284/+0x288/+0x28c and the per-update
+  displacement (position - previous) at +0x290/+0x294/+0x298; +0x29c/+0x2a8 and +0x2a4/+0x2b0 are
+  parts of a spring/damper step. The values called "targets" above ((292.076, 0, -166.767),
+  (245.894, 0, -187.114)) are such displacements from a first update, not positions. GX5 placed
+  two Miis there: wrong; from aeee227 on the Miis use the ported spawn points only.
